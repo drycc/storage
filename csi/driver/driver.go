@@ -57,10 +57,14 @@ func NewDriver(cfg *Config) (*Driver, error) {
 	if cfg.NodeID == "" {
 		return nil, fmt.Errorf("node id is required")
 	}
-	return &Driver{
+	d := &Driver{
 		cfg:      *cfg,
 		identity: NewIdentityServer(cfg.DriverName, Version),
-	}, nil
+	}
+	if cfg.MountPods != nil {
+		d.node = NewNodeServer(cfg)
+	}
+	return d, nil
 }
 
 // Run 启动 gRPC server 并阻塞，直到 ctx 取消。
