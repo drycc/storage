@@ -62,15 +62,18 @@ spec:
           hosts=({{- range $host := $hostsList }} "{{$host}}"{{- end }})
           for host in "${hosts[@]}"; do
             echo "Checking DNS resolution for $host..."
-            while true; do
-              if nslookup "$host" > /dev/null 2>&1; then
-                echo "DNS resolution for $host: OK"
-                break
-              else
-                echo "DNS resolution for $host failed, retrying in 5 seconds..."
-                sleep 5
+            # Give up after 120 attempts (about 10 minutes) instead of looping forever.
+            attempt=0
+            until nslookup "$host" > /dev/null 2>&1; do
+              attempt=$((attempt + 1))
+              if [ "$attempt" -ge 120 ]; then
+                echo "ERROR: DNS resolution for $host failed after 120 attempts (about 10 minutes)" >&2
+                exit 1
               fi
+              echo "DNS resolution for $host failed, retrying in 5 seconds..."
+              sleep 5
             done
+            echo "DNS resolution for $host: OK"
           done
           echo "All DNS checks passed, ready to start storage containers."
       containers:
