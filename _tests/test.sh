@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 
 BASE_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+: "${STORAGE_IMAGE:?STORAGE_IMAGE must name the locally built image to test}"
 RUSTFS_ACCESS_KEY=f4c4281665bc11ee8e0400163e04a9cd
 RUSTFS_SECRET_KEY=f4c4281665bc11ee8e0400163e04a9cd
 
 function start-storage {
   mkdir -p "${BASE_DIR}/data"
-  podman run --rm -d --name test-storage \
+  podman run --rm -d --name test-storage --pull=never \
     -e RUSTFS_ACCESS_KEY=${RUSTFS_ACCESS_KEY} \
     -e RUSTFS_SECRET_KEY=${RUSTFS_SECRET_KEY} \
-    registry.drycc.cc/drycc/storage:canary \
+    "${STORAGE_IMAGE}" \
     rustfs /tmp --address :9000 --console-address :9001
 }
 

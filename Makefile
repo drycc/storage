@@ -15,7 +15,7 @@ include versioning.mk
 all: podman-build podman-push
 
 test: test-style podman-build
-	_tests/test.sh
+	STORAGE_IMAGE=${IMAGE} _tests/test.sh
 
 test-style:
 	${DEV_ENV_CMD} shellcheck $(SHELL_SCRIPTS)
