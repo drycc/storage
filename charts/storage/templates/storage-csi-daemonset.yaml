@@ -28,9 +28,11 @@ spec:
         command: ["/usr/bin/csi-driver"]
         args:
         - driver
+        - --driver-name={{ .Values.csi.driverName }}
         - --nodeid=$(NODE_NAME)
         - --endpoint=unix:///csi/csi.sock
         - --mount-pod-image={{ .Values.imageRegistry }}/{{ .Values.imageOrg }}/storage:{{ .Values.imageTag }}
+        - --mount-pod-pull-policy={{ .Values.imagePullPolicy }}
         - "--mount-pod-resources={{ .Values.csi.mountPodResources | toJson }}"
         - --kubelet-plugins-dir={{ .Values.csi.kubelet.pluginsDir }}
         - --kubelet-pods-dir={{ .Values.csi.kubelet.podsDir }}

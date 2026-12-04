@@ -31,19 +31,20 @@ const (
 // MountPodManager 管理本节点上的 mount pod（每卷一个）。
 // pod 直接以 NodeName 落到本节点，绕过调度器与 taint。
 type MountPodManager struct {
-	client    kubernetes.Interface
-	image     string
-	namespace string
-	nodeID    string
-	resources corev1.ResourceRequirements
-	statFn    func(string) (os.FileInfo, error) // 测试注入点
+	client     kubernetes.Interface
+	image      string
+	namespace  string
+	nodeID     string
+	resources  corev1.ResourceRequirements
+	pullPolicy corev1.PullPolicy
+	statFn     func(string) (os.FileInfo, error) // 测试注入点
 }
 
 // NewMountPodManager 创建管理器。image 与 driver 同镜像（mounter 子命令入口）。
-func NewMountPodManager(client kubernetes.Interface, image, namespace, nodeID string, res corev1.ResourceRequirements) *MountPodManager {
+func NewMountPodManager(client kubernetes.Interface, image, namespace, nodeID string, res corev1.ResourceRequirements, pullPolicy corev1.PullPolicy) *MountPodManager {
 	return &MountPodManager{
 		client: client, image: image, namespace: namespace, nodeID: nodeID,
-		resources: res, statFn: os.Stat,
+		resources: res, pullPolicy: pullPolicy, statFn: os.Stat,
 	}
 }
 
@@ -120,11 +121,12 @@ func (m *MountPodManager) buildPod(name, volumeID string, command []string, env 
 			NodeName:      m.nodeID,
 			RestartPolicy: corev1.RestartPolicyOnFailure,
 			Containers: []corev1.Container{{
-				Name:      "mounter",
-				Image:     m.image,
-				Command:   command,
-				Env:       env,
-				Resources: m.resources,
+				Name:            "mounter",
+				Image:           m.image,
+				ImagePullPolicy: m.pullPolicy, // 与 driver 一致：同 tag 更新时不至于用旧缓存
+				Command:         command,
+				Env:             env,
+				Resources:       m.resources,
 				SecurityContext: &corev1.SecurityContext{
 					Privileged: ptr(true),
 					RunAsUser:  ptr(int64(0)), // 覆盖镜像的 USER 1001：挂载需要 root

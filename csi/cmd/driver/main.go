@@ -57,14 +57,15 @@ func runDriver(args []string) error {
 	klog.InitFlags(fs)
 
 	var (
-		driverName        = fs.String("driver-name", driver.DefaultDriverName, "CSI driver name")
-		endpoint          = fs.String("endpoint", "unix:///csi/csi.sock", "CSI gRPC endpoint")
-		nodeID            = fs.String("nodeid", os.Getenv("NODE_NAME"), "node id (defaults to NODE_NAME)")
-		mountPodImage     = fs.String("mount-pod-image", "", "image used for mount pods")
-		mountPodResources = fs.String("mount-pod-resources", "", "mount pod resource requirements as JSON, e.g. {\"requests\":{\"memory\":\"64Mi\"}}")
-		kubeletPluginsDir = fs.String("kubelet-plugins-dir", "/var/lib/kubelet/plugins", "kubelet plugins directory")
-		kubeletPodsDir    = fs.String("kubelet-pods-dir", "/var/lib/kubelet/pods", "kubelet pods directory")
-		namespace         = fs.String("namespace", "", "namespace for mount pods (defaults to the pod's service account namespace)")
+		driverName         = fs.String("driver-name", driver.DefaultDriverName, "CSI driver name")
+		endpoint           = fs.String("endpoint", "unix:///csi/csi.sock", "CSI gRPC endpoint")
+		nodeID             = fs.String("nodeid", os.Getenv("NODE_NAME"), "node id (defaults to NODE_NAME)")
+		mountPodImage      = fs.String("mount-pod-image", "", "image used for mount pods")
+		mountPodResources  = fs.String("mount-pod-resources", "", "mount pod resource requirements as JSON, e.g. {\"requests\":{\"memory\":\"64Mi\"}}")
+		mountPodPullPolicy = fs.String("mount-pod-pull-policy", string(corev1.PullIfNotPresent), "image pull policy for mount pods (Always|IfNotPresent|Never)")
+		kubeletPluginsDir  = fs.String("kubelet-plugins-dir", "/var/lib/kubelet/plugins", "kubelet plugins directory")
+		kubeletPodsDir     = fs.String("kubelet-pods-dir", "/var/lib/kubelet/pods", "kubelet pods directory")
+		namespace          = fs.String("namespace", "", "namespace for mount pods (defaults to the pod's service account namespace)")
 	)
 	if err := fs.Set("v", "2"); err != nil {
 		return err
@@ -99,7 +100,7 @@ func runDriver(args []string) error {
 		MountPodImage:        *mountPodImage,
 		Namespace:            ns,
 		ResourceRequirements: mountPodRes,
-		MountPods:            k8s.NewMountPodManager(clientset, *mountPodImage, ns, *nodeID, mountPodRes),
+		MountPods:            k8s.NewMountPodManager(clientset, *mountPodImage, ns, *nodeID, mountPodRes, corev1.PullPolicy(*mountPodPullPolicy)),
 	})
 	if err != nil {
 		return err

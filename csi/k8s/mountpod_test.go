@@ -51,7 +51,7 @@ func newTestManager(pods ...*corev1.Pod) *MountPodManager {
 	for _, p := range pods {
 		objects = append(objects, p)
 	}
-	m := NewMountPodManager(newFakeClientset(objects...), "registry.example/drycc/storage:test", "kube-system", "node-1", corev1.ResourceRequirements{})
+	m := NewMountPodManager(newFakeClientset(objects...), "registry.example/drycc/storage:test", "kube-system", "node-1", corev1.ResourceRequirements{}, corev1.PullAlways)
 	m.statFn = func(path string) (os.FileInfo, error) { return os.Stat(path) }
 	return m
 }
@@ -80,6 +80,9 @@ func TestEnsureCreatesPod(t *testing.T) {
 	c := pod.Spec.Containers[0]
 	if c.Image != "registry.example/drycc/storage:test" {
 		t.Errorf("image = %q", c.Image)
+	}
+	if c.ImagePullPolicy != corev1.PullAlways {
+		t.Errorf("mount pod 必须继承 driver 的 imagePullPolicy，实际 %q", c.ImagePullPolicy)
 	}
 	if len(c.Command) < 2 || c.Command[0] != "/usr/bin/csi-driver" || c.Command[1] != "mounter" {
 		t.Errorf("command = %v", c.Command)
