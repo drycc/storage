@@ -108,11 +108,12 @@ spec:
           successThreshold: 1
           failureThreshold: 5
         readinessProbe:
-          tcpSocket:
+          httpGet:
+            path: /health
             port: 9000
           initialDelaySeconds: 5
           periodSeconds: 5
-          timeoutSeconds: 1
+          timeoutSeconds: 3
           successThreshold: 1
           failureThreshold: 5
         startupProbe:
