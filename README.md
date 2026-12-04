@@ -38,7 +38,7 @@ To use it yourself, you must have [make](https://www.gnu.org/software/make/) ins
 
 If you don't have Podman installed, please go to https://www.podman.io/ to install it.
 
-After you have those dependencies, build your code with `make build` and execute unit tests with `make test`.
+After you have those dependencies, build your code with `make podman-build` and execute unit tests with `make test`.
 
 
 ## Testing
