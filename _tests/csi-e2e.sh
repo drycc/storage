@@ -182,6 +182,9 @@ spec:
     nodeStageSecretRef:
       name: csi-e2e-creds
       namespace: $NAMESPACE
+    nodePublishSecretRef:
+      name: csi-e2e-creds
+      namespace: $NAMESPACE
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -273,6 +276,27 @@ test_workload_restart() {
     || fail "workload restart 后数据丢失"
 }
 
+# mount pod 死亡（驱逐/崩溃）：该卷 I/O 报错（文档化边界）；负载重建后 driver 自愈重挂。
+test_mount_failure_recovery() {
+  log "mount failure recovery"
+  local mpod
+  mpod=$(kubectl -n "$NAMESPACE" get pods -l app=drycc-storage-csi-mount -o jsonpath='{.items[0].metadata.name}')
+  kubectl -n "$NAMESPACE" delete pod "$mpod" --wait=true
+  if kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- ls /data > /dev/null 2>&1; then
+    fail "mount pod 删除后 I/O 应报错（死挂载）"
+  fi
+  kubectl -n "$NAMESPACE" delete pod "$WORKLOAD" --wait=true
+  workload_manifest | kubectl apply -f -
+  kubectl -n "$NAMESPACE" wait --for=condition=Ready pod/$WORKLOAD --timeout=240s
+  # shellcheck disable=SC2016 # 远端 sh 求值
+  kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c '
+    set -e
+    cat /data/dir/file.txt | grep -q hello-csi
+    echo "recovered" > /data/dir/recovery.txt
+    [ "$(cat /data/dir/recovery.txt)" = "recovered" ]
+  ' || fail "mount pod 死亡后的自愈重挂失败"
+}
+
 test_rolling_upgrade() {
   log "rolling upgrade: writer in background"
   # 后台持续写心跳；FUSE 挂载中断会使写入失败、进程退出非零。
@@ -341,6 +365,7 @@ main() {
   test_read_write
   test_rename_semantics
   test_workload_restart
+  test_mount_failure_recovery
   test_rolling_upgrade
   test_credentials_not_leaked
   test_unmount_cleanup

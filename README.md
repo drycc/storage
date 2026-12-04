@@ -62,7 +62,12 @@ spec:
     nodeStageSecretRef:
       name: my-bucket-creds
       namespace: default
+    nodePublishSecretRef:          # same Secret, required for mount recovery
+      name: my-bucket-creds
+      namespace: default
 ```
+
+The same Secret must be referenced by **both** `nodeStageSecretRef` and `nodePublishSecretRef`: after a mount pod failure, the driver re-reads credentials at publish time to remount.
 
 ## Mount options
 
@@ -105,7 +110,7 @@ The mount pod receives credentials as environment values resolved by kubelet fro
 
 ## Platform integration (`oss` volumes)
 
-To use this driver from the Drycc controller, create a Secret with `accessKeyID`/`secretAccessKey` (the chart's `accesskey`/`secretkey` spellings are also accepted) and a static PV with `csi.driver: s3.csi.drycc.cc`, `volumeHandle: <bucket>`, `nodeStageSecretRef`, and endpoint/backend in `mountOptions`.
+To use this driver from the Drycc controller, create a Secret with `accessKeyID`/`secretAccessKey` (the chart's `accesskey`/`secretkey` spellings are also accepted) and a static PV with `csi.driver: s3.csi.drycc.cc`, `volumeHandle: <bucket>`, **both `nodeStageSecretRef` and `nodePublishSecretRef`** pointing at that Secret, and endpoint/backend in `mountOptions`.
 
 # Development
 

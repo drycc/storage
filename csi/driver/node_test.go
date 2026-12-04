@@ -629,3 +629,20 @@ func TestNodeUnpublishVolumeBoundedUnmount(t *testing.T) {
 		t.Errorf("卡死的普通卸载应在超时后 lazy detach: normal=%d lazy=%d", f.normalCall, f.lazyCalls)
 	}
 }
+
+func TestPublishRecoveryFailsFastWithoutSecrets(t *testing.T) {
+	base := t.TempDir()
+	staging := base + "/staging"
+	n, pods, f := newPublishFixture(staging)
+	f.statfsErr = unix.ENOTCONN // staging 死挂载
+	req := publishRequest("b", staging, base+"/target", false)
+	req.Secrets = nil // PV 未配置 nodePublishSecretRef 时，publish 拿不到凭证
+	_, err := n.NodePublishVolume(context.Background(), req)
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("缺凭证应 InvalidArgument，实际 %v", err)
+	}
+	// 必须先失败，不能删掉 mount pod / 卸载后才发现无法重挂。
+	if pods.deleteCalls != 0 || f.lazyCalls != 0 {
+		t.Errorf("凭证校验必须先于任何破坏性动作: delete=%d lazy=%d", pods.deleteCalls, f.lazyCalls)
+	}
+}

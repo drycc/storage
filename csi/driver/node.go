@@ -164,7 +164,12 @@ func (n *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	if err := n.mountPods.Delete(ctx, volumeID); err != nil {
 		return nil, status.Errorf(codes.Internal, "delete mount pod: %v", err)
 	}
-	if err := n.waitUnmounted(ctx, stagingPath, n.unstageTimeout); err != nil {
+	if state, _ := n.mountState(stagingPath); state == mountDead {
+		// 死挂载不会自愈，直接 lazy detach，无需等超时。
+		if err := n.unmount(stagingPath); err != nil {
+			return nil, status.Errorf(codes.Internal, "lazy unmount dead staging %s: %v", stagingPath, err)
+		}
+	} else if err := n.waitUnmounted(ctx, stagingPath, n.unstageTimeout); err != nil {
 		klog.Warningf("staging %s still mounted after mount pod deletion, lazy unmount", stagingPath)
 		if err := n.unmount(stagingPath); err != nil {
 			return nil, status.Errorf(codes.Internal, "lazy unmount %s: %v", stagingPath, err)
@@ -202,7 +207,14 @@ func (n *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	}
 	if err := n.stagingHealthy(stagingPath); err != nil {
 		klog.Warningf("staging %s unhealthy (%v), restaging volume %s", stagingPath, err, volumeID)
-		if err := n.restage(ctx, req); err != nil {
+		// 直接走 stage：其内部先校验凭证（MountCommand），再清理死挂载并重建 mount pod。
+		// 注意 secrets 来自 nodePublishSecretRef——PV 必须同时配置 nodeStageSecretRef 与 nodePublishSecretRef。
+		if _, err := n.stage(ctx, &csi.NodeStageVolumeRequest{
+			VolumeId:          volumeID,
+			StagingTargetPath: stagingPath,
+			VolumeCapability:  req.GetVolumeCapability(),
+			Secrets:           req.GetSecrets(),
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -336,27 +348,6 @@ func (n *NodeServer) NodeGetVolumeStats(_ context.Context, req *csi.NodeGetVolum
 			Available: available,
 		}},
 	}, nil
-}
-
-func (n *NodeServer) restage(ctx context.Context, req *csi.NodePublishVolumeRequest) error {
-	volumeID := req.GetVolumeId()
-	stagingPath := req.GetStagingTargetPath()
-	if err := n.mountPods.Delete(ctx, volumeID); err != nil {
-		return status.Errorf(codes.Internal, "delete stale mount pod: %v", err)
-	}
-	if state, _ := n.mountState(stagingPath); state != mountAbsent {
-		if err := n.unmount(stagingPath); err != nil {
-			return status.Errorf(codes.Internal, "unmount dead staging %s: %v", stagingPath, err)
-		}
-	}
-	n.staged.Delete(volumeID)
-	_, err := n.stage(ctx, &csi.NodeStageVolumeRequest{
-		VolumeId:          volumeID,
-		StagingTargetPath: stagingPath,
-		VolumeCapability:  req.GetVolumeCapability(),
-		Secrets:           req.GetSecrets(),
-	})
-	return err
 }
 
 // NodeGetCapabilities 声明 node 侧能力。
