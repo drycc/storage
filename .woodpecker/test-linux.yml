@@ -12,6 +12,8 @@ steps:
   image: bash
   commands:
   - make test
+  - make csi-go-test
+  - make csi-go-lint
   environment:
     CODENAME:
       from_secret: codename

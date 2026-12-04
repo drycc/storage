@@ -20,6 +20,12 @@ test: test-style podman-build
 test-style:
 	${DEV_ENV_CMD} shellcheck $(SHELL_SCRIPTS)
 
+csi-go-test:
+	${DEV_ENV_CMD} sh -c 'cd csi && go test ./...'
+
+csi-go-lint:
+	${DEV_ENV_CMD} sh -c 'cd csi && golangci-lint run'
+
 podman-build:
 	# build the main image
 	podman build --build-arg CODENAME=${CODENAME} -t ${IMAGE} .
