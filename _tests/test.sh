@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 BASE_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 : "${STORAGE_IMAGE:?STORAGE_IMAGE must name the locally built image to test}"
@@ -23,8 +24,9 @@ function start-storage {
 # shellcheck disable=SC2317
 function clean_before_exit {
   # delay before exiting, so stdout/stderr flushes through the logging system
-  podman kill test-storage test-storage-otelcol
+  podman kill test-storage test-storage-otelcol 2>/dev/null || true
   rm -rf "${BASE_DIR}/data"
+  rm -rf /tmp/.config/rclone
 }
 trap clean_before_exit EXIT
 
@@ -48,11 +50,10 @@ secret_access_key = ${RUSTFS_SECRET_KEY}
 EOF
   rclone --config /tmp/.config/rclone/rclone.conf mkdir storage:test
   rclone --config /tmp/.config/rclone/rclone.conf copyto "${BASE_DIR}"/test.sh storage:test/test.sh
-  exit_code=$?
   # verify rustfs OTLP metrics arrive at the collector's prometheus exporter
   echo -e "\\033[32m---> Waiting for rustfs_* metrics on ${OTELCOL_IP}:9200\\033[0m"
   metrics_found=false
-  for i in $(seq 1 24); do
+  for _ in $(seq 1 24); do
     if curl -fsS "http://${OTELCOL_IP}:9200/metrics" 2>/dev/null | grep -q '^rustfs_'; then
       metrics_found=true
       break
@@ -63,8 +64,6 @@ EOF
     echo "ERROR: no rustfs_* metrics on http://${OTELCOL_IP}:9200/metrics after 120s; OTLP delivery is broken" >&2
     exit 1
   fi
-  rm -rf /tmp/.config/rclone
-  exit $exit_code
 }
 
 main
