@@ -26,11 +26,15 @@ podAntiAffinityPreset:
   extraMatchLabels:
     app: "drycc-storage"
 
-# Number of replicas per zone
+# Number of replicas in each RustFS server pool.
+# After initialization, keep every existing pool's replica count, endpoints, and order unchanged.
 replicas: 4
-# Object storage zone count
+# Number of RustFS server pools, not Kubernetes availability zones.
+# For online capacity expansion, increase zones to append new pools while preserving
+# every existing pool's arguments and order; do not resize an existing pool in place.
+# Removing a pool requires decommission/data migration, not a normal Helm upgrade.
 zones: 1
-# Device count of per replica
+# Drive count per replica. Keep this unchanged for initialized pools; expand by appending a new pool.
 drivesPerNode: 1
 
 # Access key and secret key for storage
