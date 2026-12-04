@@ -1,0 +1,31 @@
+# CSI 全链路 E2E（kind）：发布镜像前必须通过。
+# 双后端矩阵：mountpoint + geesefs。
+labels:
+  type: exec
+  platform: linux/amd64
+
+steps:
+- name: e2e-mountpoint
+  image: bash
+  commands:
+  - BACKEND=mountpoint bash _tests/csi-e2e.sh
+  environment: &e2e-env
+    CODENAME:
+      from_secret: codename
+    DEV_REGISTRY:
+      from_secret: dev_registry
+  when: &e2e-when
+    event:
+    - push
+    - pull_request
+    - tag
+
+- name: e2e-geesefs
+  image: bash
+  commands:
+  - BACKEND=geesefs bash _tests/csi-e2e.sh
+  environment: *e2e-env
+  when: *e2e-when
+
+depends_on:
+- test-linux
