@@ -133,6 +133,18 @@ func (o *Options) mountpointArgv() (string, []string, error) {
 	argv = appendFlag(argv, "--region", o.Region)
 	argv = appendFlag(argv, "--prefix", o.Prefix)
 	argv = appendOwnershipFlags(argv, o)
+	// 默认允许其他用户访问（工作负载可能是任意 uid）；用户显式给出时不重复。
+	if !containsArg(o.Extra, "--allow-other") {
+		argv = append(argv, "--allow-other")
+	}
+	// mount-s3 默认 daemonize；mount pod 的 PID 1 必须是后端本体。
+	if !hasForeground(o.Extra) {
+		argv = append(argv, "--foreground")
+	}
+	// 默认允许覆盖已存在对象（S3 PUT 为原子替换，与 geesefs 行为一致）。
+	if !containsArg(o.Extra, "--allow-overwrite") {
+		argv = append(argv, "--allow-overwrite")
+	}
 	argv = append(argv, o.Extra...)
 	return mountpointBinary, argv, nil
 }
@@ -142,7 +154,8 @@ func (o *Options) geesefsArgv() (string, []string, error) {
 	if o.Prefix != "" {
 		bucket += ":" + o.Prefix
 	}
-	argv := []string{geesefsBinary, bucket, o.Target}
+	// geesefs（urfave/cli）要求 flag 在位置参数之前：先全部 flag，最后才是 bucket/target。
+	argv := []string{geesefsBinary}
 	argv = appendFlag(argv, "--endpoint", o.Endpoint)
 	argv = appendFlag(argv, "--region", o.Region)
 	argv = appendOwnershipFlags(argv, o)
@@ -164,7 +177,35 @@ func (o *Options) geesefsArgv() (string, []string, error) {
 	if forcePathStyle && subdomain {
 		return "", nil, fmt.Errorf("force-path-style conflicts with subdomain for geesefs")
 	}
+	if !containsArg(o.Extra, "allow_other") {
+		argv = append(argv, "-o", "allow_other")
+	}
+	// geesefs 默认后台运行；mount pod 的 PID 1 必须是后端本体。
+	if !hasForeground(o.Extra) {
+		argv = append(argv, "-f")
+	}
+	argv = append(argv, bucket, o.Target)
 	return geesefsBinary, argv, nil
+}
+
+// hasForeground 判断 Extra 是否已含前台运行参数（两后端均为 -f/--foreground）。
+func hasForeground(extra []string) bool {
+	for _, arg := range extra {
+		if arg == "-f" || arg == "--foreground" {
+			return true
+		}
+	}
+	return false
+}
+
+// containsArg 判断 Extra 中是否已有某参数（精确匹配或 key=value 前缀）。
+func containsArg(extra []string, name string) bool {
+	for _, arg := range extra {
+		if arg == name || strings.HasPrefix(arg, name+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 // appendOwnershipFlags 追加两后端语义一致的属主/权限参数。

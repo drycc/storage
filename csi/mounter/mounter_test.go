@@ -102,10 +102,28 @@ func TestBackendArgvMountpoint(t *testing.T) {
 		"/usr/bin/mountpoint", "b", "/t",
 		"--endpoint-url", "http://e", "--region", "r", "--prefix", "p",
 		"--uid", "1000", "--gid", "1001", "--file-mode", "0644", "--dir-mode", "0755",
-		"--allow-other",
+		"--foreground", "--allow-overwrite", "--allow-other",
 	}
 	if !reflect.DeepEqual(argv, want) {
 		t.Errorf("argv = %v\nwant   %v", argv, want)
+	}
+}
+
+func TestBackendArgvNoDuplicateAllowOther(t *testing.T) {
+	// Extra 已含 allow-other 时不得重复（mount-s3 对重复 flag 报错）。
+	o := &Options{Backend: BackendMountpoint, Bucket: "b", Target: "/t", Extra: []string{"--allow-other"}}
+	_, argv, err := o.BackendArgv()
+	if err != nil {
+		t.Fatalf("BackendArgv: %v", err)
+	}
+	count := 0
+	for _, a := range argv {
+		if a == "--allow-other" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("--allow-other 出现 %d 次，want 1: %v", count, argv)
 	}
 }
 
@@ -125,10 +143,11 @@ func TestBackendArgvGeesefs(t *testing.T) {
 		t.Errorf("binary = %q, want /usr/bin/geesefs", binary)
 	}
 	want := []string{
-		"/usr/bin/geesefs", "b:p", "/t",
+		"/usr/bin/geesefs",
 		"--endpoint", "http://e", "--region", "r",
 		"--uid", "1000", "--gid", "1001", "--file-mode", "0644", "--dir-mode", "0755",
-		"--debug",
+		"--debug", "-o", "allow_other", "-f",
+		"b:p", "/t",
 	}
 	if !reflect.DeepEqual(argv, want) {
 		t.Errorf("argv = %v\nwant   %v", argv, want)
@@ -172,5 +191,69 @@ func TestRunMissingCredentials(t *testing.T) {
 	execFn := func(_ string, _, _ []string) error { return nil }
 	if err := Run(o, []string{"PATH=/usr/bin"}, execFn); err == nil {
 		t.Fatal("Run without credentials = nil error, want error")
+	}
+}
+
+func TestBackendArgvDefaultAllowOther(t *testing.T) {
+	mp := &Options{Backend: BackendMountpoint, Bucket: "b", Target: "/t"}
+	_, argv, err := mp.BackendArgv()
+	if err != nil {
+		t.Fatalf("BackendArgv: %v", err)
+	}
+	found := false
+	for _, a := range argv {
+		if a == "--allow-other" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("mountpoint 默认应注入 --allow-other（否则非 root 工作负载无法访问）: %v", argv)
+	}
+	gf := &Options{Backend: BackendGeesefs, Bucket: "b", Target: "/t"}
+	_, gargv, err := gf.BackendArgv()
+	if err != nil {
+		t.Fatalf("BackendArgv: %v", err)
+	}
+	found = false
+	for i := range gargv {
+		if gargv[i] == "-o" && i+1 < len(gargv) && gargv[i+1] == "allow_other" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("geesefs 默认应注入 -o allow_other: %v", gargv)
+	}
+}
+
+func TestBackendArgvNoDuplicateForeground(t *testing.T) {
+	for _, backend := range []Backend{BackendMountpoint, BackendGeesefs} {
+		o := &Options{Backend: backend, Bucket: "b", Target: "/t", Extra: []string{"-f"}}
+		_, argv, err := o.BackendArgv()
+		if err != nil {
+			t.Fatalf("BackendArgv: %v", err)
+		}
+		count := 0
+		for _, a := range argv {
+			if a == "-f" || a == "--foreground" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("%s: foreground 出现 %d 次，want 1: %v", backend, count, argv)
+		}
+	}
+}
+
+func TestBackendArgvMountpointDefaults(t *testing.T) {
+	o := &Options{Backend: BackendMountpoint, Bucket: "b", Target: "/t"}
+	_, argv, err := o.BackendArgv()
+	if err != nil {
+		t.Fatalf("BackendArgv: %v", err)
+	}
+	joined := strings.Join(argv, " ")
+	for _, want := range []string{"--allow-other", "--foreground", "--allow-overwrite"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("mountpoint 默认参数缺 %s: %v", want, argv)
+		}
 	}
 }
