@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -106,5 +107,11 @@ func runDriver(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	defer klog.Flush()
+	// 启动时回收孤儿 mount pod（节点重启后卷目录已被 kubelet 清理的情况）。失败不阻塞服务。
+	mgr := d.MountPodManager()
+	pluginRoot := filepath.Join(*kubeletPluginsDir, "kubernetes.io/csi", *driverName)
+	if err := mgr.CleanupOrphans(ctx, pluginRoot); err != nil {
+		klog.Warningf("cleanup orphan mount pods: %v", err)
+	}
 	return d.Run(ctx)
 }

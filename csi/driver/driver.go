@@ -67,6 +67,11 @@ func NewDriver(cfg *Config) (*Driver, error) {
 	return d, nil
 }
 
+// MountPodManager 返回本节点的 mount pod 管理器（未配置时为 nil）。
+func (d *Driver) MountPodManager() *k8s.MountPodManager {
+	return d.cfg.MountPods
+}
+
 // Run 启动 gRPC server 并阻塞，直到 ctx 取消。
 func (d *Driver) Run(ctx context.Context) error {
 	addr := strings.TrimPrefix(d.cfg.Endpoint, "unix://")
