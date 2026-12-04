@@ -25,6 +25,16 @@ const (
 	defaultStageTimeout   = 120 * time.Second
 	defaultUnstageTimeout = 60 * time.Second
 	defaultPollInterval   = 500 * time.Millisecond
+	defaultUnmountTimeout = 30 * time.Second
+)
+
+// mountState 描述路径的挂载状态。分类集中在此，避免各处对 ENOTCONN 的误判。
+type mountState int
+
+const (
+	mountAbsent  mountState = iota // 未挂载（含路径不存在）
+	mountHealthy                   // 挂载且 FUSE 连接健康
+	mountDead                      // 挂载但连接已死（需 lazy detach）
 )
 
 // MountPods 是 mount pod 管理器的小接口（*k8s.MountPodManager 实现），便于注入 fake。
@@ -48,6 +58,7 @@ type NodeServer struct {
 	unmount        func(path string) error // lazy detach（兜底）
 	stageTimeout   time.Duration
 	unstageTimeout time.Duration
+	unmountTimeout time.Duration
 	pollInterval   time.Duration
 
 	locks  sync.Map // volumeID → *sync.Mutex，串行化同卷的 stage/unstage
@@ -75,6 +86,7 @@ func NewNodeServer(cfg *Config) *NodeServer {
 		unmount:        func(path string) error { return unix.Unmount(path, unix.MNT_DETACH) },
 		stageTimeout:   defaultStageTimeout,
 		unstageTimeout: defaultUnstageTimeout,
+		unmountTimeout: defaultUnmountTimeout,
 		pollInterval:   defaultPollInterval,
 	}
 }
@@ -104,9 +116,9 @@ func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest)
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	// 幂等：本 driver 已 stage 且挂载健康时直接返回，不重复触碰 mount pod。
+	// 幂等：本 driver 已 stage 且挂载健康（含 FUSE 连接存活）时直接返回，不重复触碰 mount pod。
 	if _, staged := n.staged.Load(volumeID); staged {
-		if mounted, err := n.isMountpoint(stagingPath); err == nil && mounted {
+		if n.stagingHealthy(stagingPath) == nil {
 			return &csi.NodeStageVolumeResponse{}, nil
 		}
 	}
@@ -175,8 +187,18 @@ func (n *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	lock.Lock()
 	defer lock.Unlock()
 
-	if mounted, _ := n.isMountpoint(targetPath); mounted {
-		return &csi.NodePublishVolumeResponse{}, nil
+	targetState, err := n.mountState(targetPath)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "probe target %s: %v", targetPath, err)
+	}
+	switch targetState {
+	case mountHealthy:
+		return &csi.NodePublishVolumeResponse{}, nil // 幂等
+	case mountDead:
+		// 死 bind（mount pod 曾死亡）：先卸载再重挂。
+		if err := n.unmount(targetPath); err != nil {
+			return nil, status.Errorf(codes.Internal, "unmount dead target %s: %v", targetPath, err)
+		}
 	}
 	if err := n.stagingHealthy(stagingPath); err != nil {
 		klog.Warningf("staging %s unhealthy (%v), restaging volume %s", stagingPath, err, volumeID)
@@ -206,11 +228,21 @@ func (n *NodeServer) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpubli
 	lock := n.lockFor(req.GetVolumeId())
 	lock.Lock()
 	defer lock.Unlock()
-	mounted, err := n.isMountpoint(targetPath)
-	if err != nil || !mounted {
+	state, err := n.mountState(targetPath)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "probe target %s: %v", targetPath, err)
+	}
+	if state == mountAbsent {
 		return &csi.NodeUnpublishVolumeResponse{}, nil
 	}
-	if err := n.unmountTarget(targetPath); err != nil {
+	if state == mountDead {
+		// 死挂载普通卸载必然失败，直接 lazy detach。
+		if err := n.unmount(targetPath); err != nil {
+			return nil, status.Errorf(codes.Internal, "lazy unmount dead target %s: %v", targetPath, err)
+		}
+		return &csi.NodeUnpublishVolumeResponse{}, nil
+	}
+	if err := n.unmountWithTimeout(targetPath); err != nil {
 		klog.Warningf("unmount %s failed (%v), lazy detach", targetPath, err)
 		if err := n.unmount(targetPath); err != nil {
 			return nil, status.Errorf(codes.Internal, "lazy unmount %s: %v", targetPath, err)
@@ -219,17 +251,60 @@ func (n *NodeServer) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpubli
 	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
 
+// unmountWithTimeout 限时普通卸载；超时返回错误，由调用方决定是否 lazy detach。
+// 卡死的 umount 不会无限持有卷锁。
+func (n *NodeServer) unmountWithTimeout(path string) error {
+	done := make(chan error, 1)
+	go func() { done <- n.unmountTarget(path) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(n.unmountTimeout):
+		return fmt.Errorf("unmount %s timed out after %s", path, n.unmountTimeout)
+	}
+}
+
 func (n *NodeServer) stagingHealthy(stagingPath string) error {
-	mounted, err := n.isMountpoint(stagingPath)
+	state, err := n.mountState(stagingPath)
 	if err != nil {
 		return err
 	}
-	if !mounted {
-		return fmt.Errorf("not a mount point")
+	if state != mountHealthy {
+		return fmt.Errorf("staging %s is not a healthy mount", stagingPath)
 	}
-	// FUSE 连接死亡时 findmnt 仍显示挂载，但 statfs 返回 ENOTCONN。
-	_, err = n.statfs(stagingPath)
-	return err
+	return nil
+}
+
+// mountState 统一挂载状态分类：
+// 仅路径不存在/未挂载为 absent；ENOTCONN（mount-utils IsCorruptedMnt）为 dead；
+// 其余错误原样返回（调用方不得把未知错误当作"未挂载"或"成功"）。
+func (n *NodeServer) mountState(path string) (mountState, error) {
+	mounted, err := n.isMountpoint(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return mountAbsent, nil
+		}
+		if isDeadMountErr(err) {
+			return mountDead, nil
+		}
+		return mountAbsent, fmt.Errorf("probe mount %s: %w", path, err)
+	}
+	if !mounted {
+		return mountAbsent, nil
+	}
+	// findmnt 显示挂载不代表健康：FUSE 连接死亡时 statfs 返回 ENOTCONN。
+	if _, err := n.statfs(path); err != nil {
+		if isDeadMountErr(err) {
+			return mountDead, nil
+		}
+		return mountAbsent, fmt.Errorf("statfs %s: %w", path, err)
+	}
+	return mountHealthy, nil
+}
+
+// isDeadMountErr 识别死 FUSE 挂载错误（ENOTCONN 及其包装形式）。
+func isDeadMountErr(err error) bool {
+	return mountutils.IsCorruptedMnt(err) || errors.Is(err, unix.ENOTCONN)
 }
 
 // NodeGetVolumeStats 通过 statfs 汇报容量。
@@ -237,6 +312,14 @@ func (n *NodeServer) stagingHealthy(stagingPath string) error {
 func (n *NodeServer) NodeGetVolumeStats(_ context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
 	if req.GetVolumeId() == "" || req.GetVolumePath() == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume id and volume path are required")
+	}
+	// 只在健康挂载上报数：未挂载/死挂载路径会报出宿主文件系统的假数据。
+	state, err := n.mountState(req.GetVolumePath())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "probe volume path: %v", err)
+	}
+	if state != mountHealthy {
+		return nil, status.Errorf(codes.NotFound, "volume %s is not mounted at %s", req.GetVolumeId(), req.GetVolumePath())
 	}
 	st, err := n.statfs(req.GetVolumePath())
 	if err != nil {
@@ -261,7 +344,7 @@ func (n *NodeServer) restage(ctx context.Context, req *csi.NodePublishVolumeRequ
 	if err := n.mountPods.Delete(ctx, volumeID); err != nil {
 		return status.Errorf(codes.Internal, "delete stale mount pod: %v", err)
 	}
-	if mounted, _ := n.isMountpoint(stagingPath); mounted {
+	if state, _ := n.mountState(stagingPath); state != mountAbsent {
 		if err := n.unmount(stagingPath); err != nil {
 			return status.Errorf(codes.Internal, "unmount dead staging %s: %v", stagingPath, err)
 		}
@@ -301,11 +384,11 @@ func (n *NodeServer) NodeGetInfo(_ context.Context, _ *csi.NodeGetInfoRequest) (
 // cleanDeadMount 清理 path 上的死 FUSE 挂载（mount pod 死亡后宿主上的残留）。
 // 健康挂载不动；返回是否执行了卸载。
 func (n *NodeServer) cleanDeadMount(path string) (bool, error) {
-	mounted, err := n.isMountpoint(path)
-	if err != nil || !mounted {
-		return false, nil
+	state, err := n.mountState(path)
+	if err != nil {
+		return false, err
 	}
-	if _, err := n.statfs(path); err == nil {
+	if state != mountDead {
 		return false, nil
 	}
 	klog.Warningf("cleaning dead FUSE mount at %s", path)
@@ -354,10 +437,10 @@ func (n *NodeServer) waitMounted(ctx context.Context, path string, timeout time.
 
 func (n *NodeServer) waitUnmounted(ctx context.Context, path string, timeout time.Duration) error {
 	return wait.PollUntilContextTimeout(ctx, n.pollInterval, timeout, true, func(_ context.Context) (bool, error) {
-		mounted, err := n.isMountpoint(path)
+		state, err := n.mountState(path)
 		if err != nil {
-			return true, nil // 路径不存在/不可读即视为已卸载
+			return false, nil // 探测异常时继续等，超时后由调用方 lazy unmount 兜底
 		}
-		return !mounted, nil
+		return state == mountAbsent, nil
 	})
 }
