@@ -37,6 +37,7 @@ spec:
         prometheus.io/path: /metrics
         prometheus.io/port: "9200"
         prometheus.io/scrape: "true"
+        checksum/storage-creds: {{ include (print $.Template.BasePath "/storage-secret-creds.yaml") . | sha256sum }}
       labels:
         app: drycc-storage
         app.kubernetes.io/name: {{ include "common.names.name" . | quote }}

@@ -61,6 +61,10 @@ For safe update set `node.updateStrategy.type: OnDelete` for manual update. Step
 * uncordon or remove taint on node
 * repeat all steps on [all nodes]
 
+## Credential rotation
+
+The `storage-creds` Secret holds the RustFS root credentials. To rotate them, set both `accesskey` and `secretkey` in your values and run `helm upgrade`. Explicit values take precedence over the existing Secret, and a `checksum/storage-creds` pod annotation triggers a full rolling restart of the storage pods so every node picks up the new credentials together. Clients using the old credentials fail after the restart, so update client configuration in the same maintenance window; expect a brief service interruption. When the values are left empty, behavior is unchanged: an existing Secret is reused, or random credentials are generated on first install.
+
 ## Running End-to-End Tests
 
 Please see [README.md](https://github.com/drycc/workflow-e2e/blob/main/README.md) on the end-to-end tests reposotory for instructions on how to set up your testing environment and run the tests.
