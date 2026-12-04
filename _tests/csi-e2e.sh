@@ -94,6 +94,19 @@ EOF
   kubectl wait --for=condition=Ready nodes --all --timeout=120s
 }
 
+# kind load 偶发容器存储竞态（docker-archive modifying existing images），做有限重试。
+kind_load_retry() {
+  local archive=$1 attempt
+  for attempt in 1 2 3; do
+    if kind load image-archive "$archive" --name "$CLUSTER"; then
+      return 0
+    fi
+    log "kind load 失败，重试 $attempt/3"
+    sleep 3
+  done
+  return 1
+}
+
 # kind 节点无外网时，外部依赖镜像由宿主拉取后装载。
 preload_external_images() {
   local images=(
@@ -106,7 +119,7 @@ preload_external_images() {
     podman image exists "$img" || podman pull "$img"
     archive="/tmp/opencode/csi-e2e-$(echo "$img" | tr '/:' '__').tar"
     podman save --format docker-archive -o "$archive" "$img" > /dev/null
-    kind load image-archive "$archive" --name "$CLUSTER"
+    kind_load_retry "$archive"
     rm -f "$archive"
   done
 }
@@ -118,7 +131,7 @@ build_and_load() {
   # podman provider 下 kind load docker-image 的本地镜像检测不可靠，走 save + image-archive。
   local archive="/tmp/opencode/csi-e2e-image-$CLUSTER.tar"
   podman save --format docker-archive -o "$archive" "$IMAGE" > /dev/null
-  kind load image-archive "$archive" --name "$CLUSTER"
+  kind_load_retry "$archive"
   rm -f "$archive"
   preload_external_images
 }

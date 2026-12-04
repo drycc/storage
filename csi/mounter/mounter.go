@@ -19,8 +19,8 @@ const (
 )
 
 const (
-	mountpointBinary = "/usr/bin/mountpoint"
-	geesefsBinary    = "/usr/bin/geesefs"
+	mountpointBinary = "/opt/drycc/mountpoint-s3/bin/mount-s3"
+	geesefsBinary    = "/opt/drycc/geesefs/bin/geesefs"
 )
 
 // Options 是 driver 与 mounter 之间的通用挂载参数。

@@ -95,11 +95,11 @@ func TestBackendArgvMountpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BackendArgv: %v", err)
 	}
-	if binary != "/usr/bin/mountpoint" {
-		t.Errorf("binary = %q, want /usr/bin/mountpoint", binary)
+	if binary != "/opt/drycc/mountpoint-s3/bin/mount-s3" {
+		t.Errorf("binary = %q, want /opt/drycc/mountpoint-s3/bin/mount-s3", binary)
 	}
 	want := []string{
-		"/usr/bin/mountpoint", "b", "/t",
+		"/opt/drycc/mountpoint-s3/bin/mount-s3", "b", "/t",
 		"--endpoint-url", "http://e", "--region", "r", "--prefix", "p",
 		"--uid", "1000", "--gid", "1001", "--file-mode", "0644", "--dir-mode", "0755",
 		"--foreground", "--allow-overwrite", "--allow-other",
@@ -139,11 +139,11 @@ func TestBackendArgvGeesefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BackendArgv: %v", err)
 	}
-	if binary != "/usr/bin/geesefs" {
-		t.Errorf("binary = %q, want /usr/bin/geesefs", binary)
+	if binary != "/opt/drycc/geesefs/bin/geesefs" {
+		t.Errorf("binary = %q, want /opt/drycc/geesefs/bin/geesefs", binary)
 	}
 	want := []string{
-		"/usr/bin/geesefs",
+		"/opt/drycc/geesefs/bin/geesefs",
 		"--endpoint", "http://e", "--region", "r",
 		"--uid", "1000", "--gid", "1001", "--file-mode", "0644", "--dir-mode", "0755",
 		"--debug", "-o", "allow_other", "-f",
