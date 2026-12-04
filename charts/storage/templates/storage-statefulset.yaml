@@ -35,7 +35,7 @@ spec:
     metadata:
       annotations:
         prometheus.io/path: /metrics
-        prometheus.io/port: "8888"
+        prometheus.io/port: "9200"
         prometheus.io/scrape: "true"
       labels:
         app: drycc-storage
@@ -128,7 +128,7 @@ spec:
         - {{ join " " $volumesList }}
         - --address=:9000
         - --console-address=:9001
-        - --obs-endpoint=http://localhost:4317
+        - --obs-endpoint=http://localhost:4318
         volumeMounts:
         {{- range $diskId := until $driveCount }}
         - name: storage-data-{{$diskId}}
@@ -140,6 +140,9 @@ spec:
         ports:
         - name: receiver
           containerPort: 4317
+          protocol: TCP
+        - name: receiver-http
+          containerPort: 4318
           protocol: TCP
         - name: otelcol
           containerPort: 9200

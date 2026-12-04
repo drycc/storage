@@ -5,19 +5,25 @@ BASE_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 RUSTFS_ACCESS_KEY=f4c4281665bc11ee8e0400163e04a9cd
 RUSTFS_SECRET_KEY=f4c4281665bc11ee8e0400163e04a9cd
 
+command -v curl > /dev/null || { echo "ERROR: curl is required to verify otelcol metrics" >&2; exit 1; }
+
 function start-storage {
   mkdir -p "${BASE_DIR}/data"
+  podman run --rm -d --name test-storage-otelcol --pull=never \
+    "${STORAGE_IMAGE}" \
+    otelcol --config=/etc/otelcol/otelcol.yaml
+  OTELCOL_IP=$(podman inspect --format "{{ .NetworkSettings.IPAddress }}" test-storage-otelcol)
   podman run --rm -d --name test-storage --pull=never \
     -e RUSTFS_ACCESS_KEY=${RUSTFS_ACCESS_KEY} \
     -e RUSTFS_SECRET_KEY=${RUSTFS_SECRET_KEY} \
     "${STORAGE_IMAGE}" \
-    rustfs /tmp --address :9000 --console-address :9001
+    rustfs /tmp --address :9000 --console-address :9001 --obs-endpoint="http://${OTELCOL_IP}:4318"
 }
 
 # shellcheck disable=SC2317
 function clean_before_exit {
   # delay before exiting, so stdout/stderr flushes through the logging system
-  podman kill test-storage
+  podman kill test-storage test-storage-otelcol
   rm -rf "${BASE_DIR}/data"
 }
 trap clean_before_exit EXIT
@@ -43,6 +49,20 @@ EOF
   rclone --config /tmp/.config/rclone/rclone.conf mkdir storage:test
   rclone --config /tmp/.config/rclone/rclone.conf copyto "${BASE_DIR}"/test.sh storage:test/test.sh
   exit_code=$?
+  # verify rustfs OTLP metrics arrive at the collector's prometheus exporter
+  echo -e "\\033[32m---> Waiting for rustfs_* metrics on ${OTELCOL_IP}:9200\\033[0m"
+  metrics_found=false
+  for i in $(seq 1 24); do
+    if curl -fsS "http://${OTELCOL_IP}:9200/metrics" 2>/dev/null | grep -q '^rustfs_'; then
+      metrics_found=true
+      break
+    fi
+    sleep 5
+  done
+  if [ "$metrics_found" != true ]; then
+    echo "ERROR: no rustfs_* metrics on http://${OTELCOL_IP}:9200/metrics after 120s; OTLP delivery is broken" >&2
+    exit 1
+  fi
   rm -rf /tmp/.config/rclone
   exit $exit_code
 }
