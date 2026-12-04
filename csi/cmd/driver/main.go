@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/drycc/storage/csi/driver"
+	"github.com/drycc/storage/csi/mounter"
 	"k8s.io/klog/v2"
 )
 
@@ -22,9 +23,12 @@ const serviceAccountNamespacePath = "/var/run/secrets/kubernetes.io/serviceaccou
 func main() {
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "mounter" {
-		// mounter 子命令由后续任务实现；此处显式拒绝以免静默跑错组件。
-		fmt.Fprintln(os.Stderr, "mounter subcommand is not implemented yet")
-		os.Exit(1)
+		// mounter 成功时 exec 为后端进程，不会返回；返回即失败。
+		if err := runMounter(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "mounter:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if len(args) > 0 && args[0] == "driver" {
 		args = args[1:]
@@ -32,6 +36,14 @@ func main() {
 	if err := runDriver(args); err != nil {
 		klog.Fatal(err)
 	}
+}
+
+func runMounter(args []string) error {
+	opts, err := mounter.Parse(args)
+	if err != nil {
+		return err
+	}
+	return mounter.Run(opts, os.Environ(), nil)
 }
 
 func runDriver(args []string) error {
