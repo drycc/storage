@@ -152,7 +152,7 @@ spec:
         - name: metrics
           containerPort: 8888
           protocol: TCP
-        {{- with index .Values "resources" }}
+        {{- with index .Values "otelcolResources" }}
         resources:
           {{- toYaml . | nindent 10 }}
         {{- end }}
