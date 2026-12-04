@@ -250,12 +250,12 @@ type publishFixture struct {
 	normalCall int
 }
 
-func newPublishFixture(t *testing.T, stagingPath string) (*NodeServer, *fakeMountPods, *publishFixture) {
+func newPublishFixture(stagingPath string) (*NodeServer, *fakeMountPods, *publishFixture) {
 	pods := &fakeMountPods{}
 	f := &publishFixture{mounted: map[string]bool{stagingPath: true}}
 	n := newTestNodeServer(pods)
 	n.isMountpoint = func(p string) (bool, error) { return f.mounted[p], nil }
-	n.statfs = func(string) error { return f.statfsErr }
+	n.statfs = func(string) (*unix.Statfs_t, error) { return nil, f.statfsErr }
 	n.bindMount = func(src, dst string, opts []string) error {
 		f.bindCalls++
 		f.bindSrc, f.bindDst, f.bindOpts = src, dst, opts
@@ -278,7 +278,7 @@ func TestNodePublishVolumeBind(t *testing.T) {
 	base := t.TempDir()
 	staging := base + "/staging"
 	target := base + "/target"
-	n, pods, f := newPublishFixture(t, staging)
+	n, pods, f := newPublishFixture(staging)
 	req := publishRequest("b", staging, target, false)
 	if _, err := n.NodePublishVolume(context.Background(), req); err != nil {
 		t.Fatalf("NodePublishVolume: %v", err)
@@ -296,7 +296,7 @@ func TestNodePublishVolumeBind(t *testing.T) {
 
 func TestNodePublishVolumeReadonly(t *testing.T) {
 	base := t.TempDir()
-	n, _, f := newPublishFixture(t, base+"/staging")
+	n, _, f := newPublishFixture(base + "/staging")
 	if _, err := n.NodePublishVolume(context.Background(), publishRequest("b", base+"/staging", base+"/target", true)); err != nil {
 		t.Fatalf("NodePublishVolume: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestNodePublishVolumeReadonly(t *testing.T) {
 func TestNodePublishVolumeDeadStagingSelfHeal(t *testing.T) {
 	base := t.TempDir()
 	staging := base + "/staging"
-	n, pods, f := newPublishFixture(t, staging)
+	n, pods, f := newPublishFixture(staging)
 	f.statfsErr = unix.ENOTCONN // FUSE 连接已死：findmnt 仍显示挂载但 IO 报错
 	// 新 mount pod 起来后 staging 恢复挂载。
 	pods.onEnsure = func(string) { f.mounted[staging] = true }
@@ -336,7 +336,7 @@ func TestNodePublishVolumeIdempotent(t *testing.T) {
 	base := t.TempDir()
 	staging := base + "/staging"
 	target := base + "/target"
-	n, _, f := newPublishFixture(t, staging)
+	n, _, f := newPublishFixture(staging)
 	f.mounted[target] = true // target 已挂载
 	if _, err := n.NodePublishVolume(context.Background(), publishRequest("b", staging, target, false)); err != nil {
 		t.Fatalf("NodePublishVolume: %v", err)
@@ -350,7 +350,7 @@ func TestNodeUnpublishVolume(t *testing.T) {
 	base := t.TempDir()
 	staging := base + "/staging"
 	target := base + "/target"
-	n, _, f := newPublishFixture(t, staging)
+	n, _, f := newPublishFixture(staging)
 	f.mounted[target] = true
 	if _, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
 		VolumeId: "b", TargetPath: target,
@@ -367,7 +367,7 @@ func TestNodeUnpublishVolume(t *testing.T) {
 
 func TestNodeUnpublishVolumeIdempotent(t *testing.T) {
 	base := t.TempDir()
-	n, _, f := newPublishFixture(t, base+"/staging")
+	n, _, f := newPublishFixture(base + "/staging")
 	if _, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
 		VolumeId: "b", TargetPath: base + "/not-mounted",
 	}); err != nil {
@@ -382,7 +382,7 @@ func TestNodeUnpublishVolumeForceFallback(t *testing.T) {
 	base := t.TempDir()
 	staging := base + "/staging"
 	target := base + "/target"
-	n, _, f := newPublishFixture(t, staging)
+	n, _, f := newPublishFixture(staging)
 	f.mounted[target] = true
 	f.normalErr = unix.EBUSY
 	if _, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
@@ -392,5 +392,38 @@ func TestNodeUnpublishVolumeForceFallback(t *testing.T) {
 	}
 	if f.lazyCalls != 1 {
 		t.Errorf("普通卸载失败应 lazy detach，lazyCalls = %d", f.lazyCalls)
+	}
+}
+
+func TestNodeGetVolumeStats(t *testing.T) {
+	n := NewNodeServer(&Config{NodeID: "node-1"})
+	resp, err := n.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
+		VolumeId: "b", VolumePath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NodeGetVolumeStats: %v", err)
+	}
+	if len(resp.Usage) != 1 || resp.Usage[0].Unit != csi.VolumeUsage_BYTES {
+		t.Fatalf("usage = %v, want single BYTES entry", resp.Usage)
+	}
+	u := resp.Usage[0]
+	if u.Total <= 0 {
+		t.Errorf("total = %d, want > 0", u.Total)
+	}
+	if u.Used < 0 || u.Available < 0 || u.Available > u.Total {
+		t.Errorf("usage 数值不自洽: %+v", u)
+	}
+}
+
+func TestNodeGetVolumeStatsInvalidPath(t *testing.T) {
+	n := NewNodeServer(&Config{NodeID: "node-1"})
+	_, err := n.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{
+		VolumeId: "b", VolumePath: "/nonexistent-path-xyz",
+	})
+	if err == nil {
+		t.Fatal("不存在的路径应报错")
+	}
+	if _, err := n.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{VolumeId: "b"}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("缺 volumePath 应为 InvalidArgument，实际 %v", err)
 	}
 }

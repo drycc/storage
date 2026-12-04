@@ -41,7 +41,7 @@ type NodeServer struct {
 
 	// 以下为测试注入点。
 	isMountpoint   func(path string) (bool, error)
-	statfs         func(path string) error
+	statfs         func(path string) (*unix.Statfs_t, error)
 	bindMount      func(source, target string, options []string) error
 	unmountTarget  func(path string) error // 普通卸载
 	unmount        func(path string) error // lazy detach（兜底）
@@ -60,9 +60,12 @@ func NewNodeServer(cfg *Config) *NodeServer {
 		nodeID:       cfg.NodeID,
 		mountPods:    cfg.MountPods,
 		isMountpoint: m.IsMountPoint,
-		statfs: func(path string) error {
+		statfs: func(path string) (*unix.Statfs_t, error) {
 			var st unix.Statfs_t
-			return unix.Statfs(path, &st)
+			if err := unix.Statfs(path, &st); err != nil {
+				return nil, err
+			}
+			return &st, nil
 		},
 		bindMount: func(source, target string, options []string) error {
 			return m.Mount(source, target, "", options)
@@ -214,7 +217,31 @@ func (n *NodeServer) stagingHealthy(stagingPath string) error {
 		return fmt.Errorf("not a mount point")
 	}
 	// FUSE 连接死亡时 findmnt 仍显示挂载，但 statfs 返回 ENOTCONN。
-	return n.statfs(stagingPath)
+	_, err = n.statfs(stagingPath)
+	return err
+}
+
+// NodeGetVolumeStats 通过 statfs 汇报容量。
+// 注意：mountpoint/geesefs 汇报的是合成值，不代表真实配额；此处如实透传。
+func (n *NodeServer) NodeGetVolumeStats(_ context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
+	if req.GetVolumeId() == "" || req.GetVolumePath() == "" {
+		return nil, status.Error(codes.InvalidArgument, "volume id and volume path are required")
+	}
+	st, err := n.statfs(req.GetVolumePath())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "statfs %s: %v", req.GetVolumePath(), err)
+	}
+	total := int64(st.Blocks) * st.Bsize
+	free := int64(st.Bfree) * st.Bsize
+	available := int64(st.Bavail) * st.Bsize
+	return &csi.NodeGetVolumeStatsResponse{
+		Usage: []*csi.VolumeUsage{{
+			Unit:      csi.VolumeUsage_BYTES,
+			Total:     total,
+			Used:      total - free,
+			Available: available,
+		}},
+	}, nil
 }
 
 func (n *NodeServer) restage(ctx context.Context, req *csi.NodePublishVolumeRequest) error {
