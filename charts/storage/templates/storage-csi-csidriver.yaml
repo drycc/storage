@@ -1,0 +1,17 @@
+{{- if .Values.csi.enabled }}
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: {{ .Values.csi.driverName }}
+  labels:
+    heritage: drycc
+spec:
+  # 静态 PV：无 attach/detach，无动态供给。
+  attachRequired: false
+  podInfoOnMount: false
+  volumeLifecycleModes:
+  - Persistent
+  storageCapacity: false
+  # kubelet 把 fsGroup 经 volume_mount_group 传给 driver，由后端挂载参数实现属主映射。
+  fsGroupPolicy: File
+{{- end }}

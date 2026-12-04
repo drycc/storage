@@ -57,3 +57,25 @@ persistence:
   enabled: false
   size: 5Gi
   storageClass: ""
+
+# S3 CSI driver：以静态 PV 方式把 S3 桶挂载为工作负载的 POSIX 文件系统。
+# 同一 drycc/storage 镜像多入口：DaemonSet 跑 csi-driver driver，mount pod 跑 csi-driver mounter。
+csi:
+  # 是否部署 CSI 组件
+  enabled: true
+  # CSI driver 名，须与 PV.spec.csi.driver 一致
+  driverName: s3.csi.drycc.cc
+  # node-driver-registrar / livenessprobe sidecar 镜像
+  registrarImage: "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0"
+  livenessprobeImage: "registry.k8s.io/sig-storage/livenessprobe:v2.16.0"
+  # csi-driver 容器资源
+  resources: {}
+  # mount pod 的默认资源（JSON 透传给 driver，如 {"requests":{"memory":"64Mi"},"limits":{"memory":"256Mi"}}）
+  mountPodResources: {}
+  # kubelet 目录（一般无需修改）
+  kubelet:
+    pluginsDir: /var/lib/kubelet/plugins
+    podsDir: /var/lib/kubelet/pods
+    registrationDir: /var/lib/kubelet/plugins_registry
+  # driver 日志级别（klog --v）；凭证永不出现在日志中
+  logLevel: 2

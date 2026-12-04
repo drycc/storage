@@ -1,0 +1,17 @@
+{{- if .Values.csi.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: drycc-storage-csi
+  labels:
+    heritage: drycc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: drycc-storage-csi
+subjects:
+# 复用 storage 既有 ServiceAccount
+- kind: ServiceAccount
+  name: drycc-storage
+  namespace: {{ .Release.Namespace }}
+{{- end }}

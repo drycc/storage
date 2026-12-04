@@ -1,0 +1,106 @@
+{{- if .Values.csi.enabled }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: drycc-storage-csi
+  labels:
+    heritage: drycc
+  annotations:
+    component.drycc.cc/version: {{ .Values.imageTag }}
+spec:
+  # FUSE 进程运行在独立的 mount pod 中，driver 滚动升级不影响既有挂载。
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app: drycc-storage-csi
+  template:
+    metadata:
+      labels:
+        app: drycc-storage-csi
+    spec:
+      # 复用 storage 既有 ServiceAccount
+      serviceAccount: drycc-storage
+      containers:
+      - name: csi-driver
+        image: {{ .Values.imageRegistry }}/{{ .Values.imageOrg }}/storage:{{ .Values.imageTag }}
+        imagePullPolicy: {{ .Values.imagePullPolicy }}
+        command: ["/usr/bin/csi-driver"]
+        args:
+        - driver
+        - --nodeid=$(NODE_NAME)
+        - --endpoint=unix:///csi/csi.sock
+        - --mount-pod-image={{ .Values.imageRegistry }}/{{ .Values.imageOrg }}/storage:{{ .Values.imageTag }}
+        - "--mount-pod-resources={{ .Values.csi.mountPodResources | toJson }}"
+        - --kubelet-plugins-dir={{ .Values.csi.kubelet.pluginsDir }}
+        - --kubelet-pods-dir={{ .Values.csi.kubelet.podsDir }}
+        - --v={{ .Values.csi.logLevel }}
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        securityContext:
+          privileged: true
+          runAsUser: 0
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 9808
+        {{- with .Values.csi.resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        volumeMounts:
+        - name: socket-dir
+          mountPath: /csi
+        # staging/target 的挂载与卸载必须双向传播到宿主。
+        - name: plugins-dir
+          mountPath: {{ .Values.csi.kubelet.pluginsDir }}
+          mountPropagation: Bidirectional
+        - name: pods-dir
+          mountPath: {{ .Values.csi.kubelet.podsDir }}
+          mountPropagation: Bidirectional
+      - name: node-driver-registrar
+        image: {{ .Values.csi.registrarImage }}
+        imagePullPolicy: IfNotPresent
+        args:
+        - --csi-address=/csi/csi.sock
+        - --kubelet-registration-path={{ .Values.csi.kubelet.pluginsDir }}/kubernetes.io/csi/{{ .Values.csi.driverName }}/csi.sock
+        env:
+        - name: KUBE_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        volumeMounts:
+        - name: socket-dir
+          mountPath: /csi
+        - name: registration-dir
+          mountPath: /registration
+      - name: livenessprobe
+        image: {{ .Values.csi.livenessprobeImage }}
+        imagePullPolicy: IfNotPresent
+        args:
+        - --csi-address=/csi/csi.sock
+        - --health-port=9808
+        volumeMounts:
+        - name: socket-dir
+          mountPath: /csi
+      volumes:
+      - name: socket-dir
+        hostPath:
+          path: {{ .Values.csi.kubelet.pluginsDir }}/kubernetes.io/csi/{{ .Values.csi.driverName }}
+          type: DirectoryOrCreate
+      - name: registration-dir
+        hostPath:
+          path: {{ .Values.csi.kubelet.registrationDir }}
+          type: Directory
+      - name: plugins-dir
+        hostPath:
+          path: {{ .Values.csi.kubelet.pluginsDir }}
+          type: Directory
+      - name: pods-dir
+        hostPath:
+          path: {{ .Values.csi.kubelet.podsDir }}
+          type: Directory
+{{- end }}
