@@ -20,6 +20,93 @@ Note that in the default [Helm chart for the Drycc platform](https://github.com/
 
 At least three physical nodes are required in production mode, otherwise data may be lost.
 
+# S3 CSI Driver
+
+The same image also ships `s3.csi.drycc.cc`, a node-only CSI driver that mounts any S3-compatible bucket (RUSTFS included) into workloads as a POSIX filesystem via static PVs.
+
+## Architecture
+
+- The node driver runs as a DaemonSet (`drycc-storage-csi`) and only implements the CSI control plane and bind mounts.
+- Each (volume × node) pair gets a dedicated mount pod (`drycc-storage-csi-mount-*`, privileged, `RestartPolicy: OnFailure`) that performs the FUSE mount on the host-visible staging path. FUSE processes are decoupled from the driver, so **rolling driver upgrades do not interrupt existing mounts** (verified by the kind E2E suite).
+- Credentials never appear in the PV spec or mount options: they come from a Secret referenced by `nodeStageSecretRef` and are injected as environment variables of the mount pod. The driver never logs them.
+
+## Example
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: my-bucket-creds
+stringData:
+  accessKeyID: <access-key>
+  secretAccessKey: <secret-key>
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: my-bucket
+spec:
+  capacity:
+    storage: 100Gi # required, ignored
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  mountOptions:
+  - backend geesefs              # optional, default: mountpoint
+  - endpoint https://play.min.io # your S3 endpoint
+  - region us-east-1
+  - force-path-style
+  - allow-delete
+  csi:
+    driver: s3.csi.drycc.cc
+    volumeHandle: my-bucket      # the bucket name
+    nodeStageSecretRef:
+      name: my-bucket-creds
+      namespace: default
+```
+
+## Mount options
+
+PV `mountOptions` entries are dashless (`key value` or `key=value`):
+
+| Option | mountpoint (default) | geesefs |
+|---|---|---|
+| `backend` | selects Mountpoint for S3 | selects GeeseFS |
+| `endpoint` / `endpoint-url` | `--endpoint-url` | `--endpoint` |
+| `region`, `uid`, `gid`, `file-mode`, `dir-mode` | passed through | passed through |
+| `prefix` | `--prefix` | folded into `bucket:prefix` |
+| `force-path-style` | forwarded | consumed (path-style is the default; conflicts with `subdomain` are rejected) |
+| `allow-delete` | forwarded | consumed (delete is native) |
+
+Unrecognized options are forwarded to the backend, which rejects what it does not support. The pod's `fsGroup` is translated to `--gid`. The mounter always enables allow-other (`--allow-other` for mountpoint, `-o allow_other` for geesefs) so workloads running as any uid can access the mount. For mountpoint, `--allow-overwrite` is also enabled by default (S3 PUT is an atomic replacement, matching geesefs behavior).
+
+The backend is fixed for the life of a mount; switching backends requires unmount + PV edit + remount. There is no transparent failover.
+
+Known semantic difference: **mountpoint does not support `rename` on general-purpose S3 buckets** (RUSTFS included; rename requires S3 directory buckets). Workloads that need rename must use `backend geesefs`. The E2E suite pins this behavior per backend.
+
+## Interruption boundaries
+
+Driver upgrades are safe. These still interrupt I/O:
+
+- mount pod crash/eviction (I/O errors until the workload pod restarts and remounts);
+- node reboot/drain;
+- driver downtime only affects NEW mounts (kubelet retries until the driver returns).
+
+## Capacity semantics
+
+`capacity.storage` on the PV/PVC is required but ignored. `df` values are synthetic (reported by the FUSE backend), not a quota.
+
+## Mount pod overhead
+
+One mount pod per (volume × node). Set default resource requests/limits via `csi.mountPodResources` (JSON), e.g. `{"requests":{"memory":"64Mi"},"limits":{"memory":"256Mi"}}`.
+
+## Credential exposure boundary
+
+The mount pod receives credentials as environment values resolved by kubelet from the Secret. As with any pod using secret environment variables, they are visible to cluster administrators; tenants no longer expose credentials in the PV spec.
+
+## Platform integration (`oss` volumes)
+
+To use this driver from the Drycc controller, create a Secret with `accessKeyID`/`secretAccessKey` (the chart's `accesskey`/`secretkey` spellings are also accepted) and a static PV with `csi.driver: s3.csi.drycc.cc`, `volumeHandle: <bucket>`, `nodeStageSecretRef`, and endpoint/backend in `mountOptions`.
+
 # Development
 
 The Drycc project welcomes contributions from all developers. The high level process for development matches many other open source projects. See below for an outline.
@@ -49,17 +136,20 @@ The [end-to-end tests](https://github.com/drycc/workflow-e2e) repository has our
 
 ## Upgrade
 
-Updating drycc storage csi daemonset will break processeses who implement fuse mount:
-newly created pods will not remount net device.
+The CSI node DaemonSet (`drycc-storage-csi`) uses `RollingUpdate`: existing mounts survive driver upgrades because FUSE processes run in independent mount pods, not in the driver container. Storage server (StatefulSet) upgrades roll per pod as usual.
 
-For safe update set `node.updateStrategy.type: OnDelete` for manual update. Steps:
+## CSI end-to-end tests
 
-* delete daemonset pods on the node where there is no drycc storage pv
-* cordon or taint node
-* evict or delete pods with drycc storage pv
-* delete daemonset pod on node
-* uncordon or remove taint on node
-* repeat all steps on [all nodes]
+The kind-based suite exercises both backends (`mountpoint`, `geesefs`): read/write/rename/delete, workload restart, driver rolling upgrade with uninterrupted writes, unmount cleanup, and credential-leak assertions.
+
+```sh
+BACKEND=mountpoint bash _tests/csi-e2e.sh   # creates a throwaway kind cluster
+BACKEND=geesefs bash _tests/csi-e2e.sh
+E2E_KEEP=1 ...                              # keep the cluster for debugging
+E2E_REUSE=1 ...                             # reuse a dev cluster (development only)
+```
+
+The suite runs in Woodpecker (`.woodpecker/e2e-linux.yml`) and gates image publication.
 
 ## Credential rotation
 
