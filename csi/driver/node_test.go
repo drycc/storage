@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +23,7 @@ type fakeMountPods struct {
 	env           []corev1.EnvVar
 	stagingParent string
 	onDelete      func()
+	onEnsure      func(stagingParent string)
 }
 
 func (f *fakeMountPods) Ensure(_ context.Context, _ string, command []string, env []corev1.EnvVar, stagingParent string) error {
@@ -29,6 +31,9 @@ func (f *fakeMountPods) Ensure(_ context.Context, _ string, command []string, en
 	defer f.mu.Unlock()
 	f.ensureCalls++
 	f.command, f.env, f.stagingParent = command, env, stagingParent
+	if f.onEnsure != nil {
+		f.onEnsure(stagingParent)
+	}
 	return nil
 }
 
@@ -213,5 +218,179 @@ func TestNodeGetInfo(t *testing.T) {
 	}
 	if resp.MaxVolumesPerNode != 0 {
 		t.Errorf("maxVolumesPerNode = %d, want 0（不限制）", resp.MaxVolumesPerNode)
+	}
+}
+
+func publishRequest(volumeID, stagingPath, targetPath string, readonly bool) *csi.NodePublishVolumeRequest {
+	return &csi.NodePublishVolumeRequest{
+		VolumeId:          volumeID,
+		StagingTargetPath: stagingPath,
+		TargetPath:        targetPath,
+		VolumeCapability: &csi.VolumeCapability{
+			AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER},
+			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{
+				MountFlags: []string{"backend mountpoint"},
+			}},
+		},
+		Readonly: readonly,
+		Secrets:  map[string]string{"accessKeyID": "AK", "secretAccessKey": "SK"},
+	}
+}
+
+// publishFixture 构造一个挂载状态可编程的 NodeServer。
+type publishFixture struct {
+	mounted    map[string]bool
+	bindSrc    string
+	bindDst    string
+	bindOpts   []string
+	bindCalls  int
+	lazyCalls  int
+	normalErr  error
+	statfsErr  error
+	normalCall int
+}
+
+func newPublishFixture(t *testing.T, stagingPath string) (*NodeServer, *fakeMountPods, *publishFixture) {
+	pods := &fakeMountPods{}
+	f := &publishFixture{mounted: map[string]bool{stagingPath: true}}
+	n := newTestNodeServer(pods)
+	n.isMountpoint = func(p string) (bool, error) { return f.mounted[p], nil }
+	n.statfs = func(string) error { return f.statfsErr }
+	n.bindMount = func(src, dst string, opts []string) error {
+		f.bindCalls++
+		f.bindSrc, f.bindDst, f.bindOpts = src, dst, opts
+		f.mounted[dst] = true
+		return nil
+	}
+	n.unmountTarget = func(p string) error {
+		f.normalCall++
+		if f.normalErr != nil {
+			return f.normalErr
+		}
+		f.mounted[p] = false
+		return nil
+	}
+	n.unmount = func(p string) error { f.lazyCalls++; f.mounted[p] = false; return nil }
+	return n, pods, f
+}
+
+func TestNodePublishVolumeBind(t *testing.T) {
+	base := t.TempDir()
+	staging := base + "/staging"
+	target := base + "/target"
+	n, pods, f := newPublishFixture(t, staging)
+	req := publishRequest("b", staging, target, false)
+	if _, err := n.NodePublishVolume(context.Background(), req); err != nil {
+		t.Fatalf("NodePublishVolume: %v", err)
+	}
+	if f.bindSrc != staging || f.bindDst != target {
+		t.Errorf("bind %s -> %s, want %s -> %s", f.bindSrc, f.bindDst, staging, target)
+	}
+	if len(f.bindOpts) != 1 || f.bindOpts[0] != "bind" {
+		t.Errorf("bindOpts = %v, want [bind]", f.bindOpts)
+	}
+	if pods.ensureCalls != 0 || pods.deleteCalls != 0 {
+		t.Errorf("健康 staging 不应触发重挂: ensure=%d delete=%d", pods.ensureCalls, pods.deleteCalls)
+	}
+}
+
+func TestNodePublishVolumeReadonly(t *testing.T) {
+	base := t.TempDir()
+	n, _, f := newPublishFixture(t, base+"/staging")
+	if _, err := n.NodePublishVolume(context.Background(), publishRequest("b", base+"/staging", base+"/target", true)); err != nil {
+		t.Fatalf("NodePublishVolume: %v", err)
+	}
+	found := false
+	for _, o := range f.bindOpts {
+		if o == "ro" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("readonly 应加 ro 选项: %v", f.bindOpts)
+	}
+}
+
+func TestNodePublishVolumeDeadStagingSelfHeal(t *testing.T) {
+	base := t.TempDir()
+	staging := base + "/staging"
+	n, pods, f := newPublishFixture(t, staging)
+	f.statfsErr = unix.ENOTCONN // FUSE 连接已死：findmnt 仍显示挂载但 IO 报错
+	// 新 mount pod 起来后 staging 恢复挂载。
+	pods.onEnsure = func(string) { f.mounted[staging] = true }
+	if _, err := n.NodePublishVolume(context.Background(), publishRequest("b", staging, base+"/target", false)); err != nil {
+		t.Fatalf("NodePublishVolume: %v", err)
+	}
+	if pods.deleteCalls != 1 {
+		t.Errorf("死挂载应删除旧 mount pod，deleteCalls = %d", pods.deleteCalls)
+	}
+	if pods.ensureCalls != 1 {
+		t.Errorf("应重走 stage 流程，ensureCalls = %d", pods.ensureCalls)
+	}
+	if f.bindCalls != 1 {
+		t.Errorf("自愈后应完成 bind，bindCalls = %d", f.bindCalls)
+	}
+}
+
+func TestNodePublishVolumeIdempotent(t *testing.T) {
+	base := t.TempDir()
+	staging := base + "/staging"
+	target := base + "/target"
+	n, _, f := newPublishFixture(t, staging)
+	f.mounted[target] = true // target 已挂载
+	if _, err := n.NodePublishVolume(context.Background(), publishRequest("b", staging, target, false)); err != nil {
+		t.Fatalf("NodePublishVolume: %v", err)
+	}
+	if f.bindCalls != 0 {
+		t.Errorf("已挂载的 target 应幂等返回，bindCalls = %d", f.bindCalls)
+	}
+}
+
+func TestNodeUnpublishVolume(t *testing.T) {
+	base := t.TempDir()
+	staging := base + "/staging"
+	target := base + "/target"
+	n, _, f := newPublishFixture(t, staging)
+	f.mounted[target] = true
+	if _, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
+		VolumeId: "b", TargetPath: target,
+	}); err != nil {
+		t.Fatalf("NodeUnpublishVolume: %v", err)
+	}
+	if f.normalCall != 1 {
+		t.Errorf("normalCall = %d, want 1", f.normalCall)
+	}
+	if f.lazyCalls != 0 {
+		t.Errorf("正常卸载不应 lazy，lazyCalls = %d", f.lazyCalls)
+	}
+}
+
+func TestNodeUnpublishVolumeIdempotent(t *testing.T) {
+	base := t.TempDir()
+	n, _, f := newPublishFixture(t, base+"/staging")
+	if _, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
+		VolumeId: "b", TargetPath: base + "/not-mounted",
+	}); err != nil {
+		t.Fatalf("未挂载的 target 应幂等成功: %v", err)
+	}
+	if f.normalCall != 0 {
+		t.Errorf("normalCall = %d, want 0", f.normalCall)
+	}
+}
+
+func TestNodeUnpublishVolumeForceFallback(t *testing.T) {
+	base := t.TempDir()
+	staging := base + "/staging"
+	target := base + "/target"
+	n, _, f := newPublishFixture(t, staging)
+	f.mounted[target] = true
+	f.normalErr = unix.EBUSY
+	if _, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
+		VolumeId: "b", TargetPath: target,
+	}); err != nil {
+		t.Fatalf("NodeUnpublishVolume: %v", err)
+	}
+	if f.lazyCalls != 1 {
+		t.Errorf("普通卸载失败应 lazy detach，lazyCalls = %d", f.lazyCalls)
 	}
 }

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -40,7 +41,10 @@ type NodeServer struct {
 
 	// 以下为测试注入点。
 	isMountpoint   func(path string) (bool, error)
-	unmount        func(path string) error // lazy detach
+	statfs         func(path string) error
+	bindMount      func(source, target string, options []string) error
+	unmountTarget  func(path string) error // 普通卸载
+	unmount        func(path string) error // lazy detach（兜底）
 	stageTimeout   time.Duration
 	unstageTimeout time.Duration
 	pollInterval   time.Duration
@@ -53,9 +57,17 @@ type NodeServer struct {
 func NewNodeServer(cfg *Config) *NodeServer {
 	m := mountutils.New("")
 	return &NodeServer{
-		nodeID:         cfg.NodeID,
-		mountPods:      cfg.MountPods,
-		isMountpoint:   m.IsMountPoint,
+		nodeID:       cfg.NodeID,
+		mountPods:    cfg.MountPods,
+		isMountpoint: m.IsMountPoint,
+		statfs: func(path string) error {
+			var st unix.Statfs_t
+			return unix.Statfs(path, &st)
+		},
+		bindMount: func(source, target string, options []string) error {
+			return m.Mount(source, target, "", options)
+		},
+		unmountTarget:  m.Unmount,
 		unmount:        func(path string) error { return unix.Unmount(path, unix.MNT_DETACH) },
 		stageTimeout:   defaultStageTimeout,
 		unstageTimeout: defaultUnstageTimeout,
@@ -65,11 +77,19 @@ func NewNodeServer(cfg *Config) *NodeServer {
 
 // NodeStageVolume 创建 mount pod 并等待 staging 路径成为挂载点。
 func (n *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
-	volumeID := req.GetVolumeId()
-	stagingPath := req.GetStagingTargetPath()
-	if volumeID == "" || stagingPath == "" {
+	if req.GetVolumeId() == "" || req.GetStagingTargetPath() == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume id and staging target path are required")
 	}
+	lock := n.lockFor(req.GetVolumeId())
+	lock.Lock()
+	defer lock.Unlock()
+	return n.stage(ctx, req)
+}
+
+// stage 是 NodeStageVolume 与 publish 自愈共用的实现，调用方须已持有该卷的锁。
+func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+	volumeID := req.GetVolumeId()
+	stagingPath := req.GetStagingTargetPath()
 	mount := req.GetVolumeCapability().GetMount()
 	if mount == nil {
 		return nil, status.Error(codes.InvalidArgument, "only mount volumes are supported")
@@ -79,10 +99,6 @@ func (n *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-
-	lock := n.lockFor(volumeID)
-	lock.Lock()
-	defer lock.Unlock()
 
 	// 幂等：本 driver 已 stage 且挂载健康时直接返回，不重复触碰 mount pod。
 	if _, staged := n.staged.Load(volumeID); staged {
@@ -130,6 +146,96 @@ func (n *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	}
 	n.staged.Delete(volumeID)
 	return &csi.NodeUnstageVolumeResponse{}, nil
+}
+
+// NodePublishVolume 把 staging 挂载 bind 到 workload 的 target 路径。
+// staging 掉挂或 FUSE 连接死亡（statfs ENOTCONN）时先自愈：重建 mount pod 重挂后再 bind。
+func (n *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+	volumeID := req.GetVolumeId()
+	stagingPath := req.GetStagingTargetPath()
+	targetPath := req.GetTargetPath()
+	if volumeID == "" || stagingPath == "" || targetPath == "" {
+		return nil, status.Error(codes.InvalidArgument, "volume id, staging and target paths are required")
+	}
+	lock := n.lockFor(volumeID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	if mounted, _ := n.isMountpoint(targetPath); mounted {
+		return &csi.NodePublishVolumeResponse{}, nil
+	}
+	if err := n.stagingHealthy(stagingPath); err != nil {
+		klog.Warningf("staging %s unhealthy (%v), restaging volume %s", stagingPath, err, volumeID)
+		if err := n.restage(ctx, req); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(targetPath, 0o750); err != nil {
+		return nil, status.Errorf(codes.Internal, "create target dir: %v", err)
+	}
+	options := []string{"bind"}
+	if req.GetReadonly() {
+		options = append(options, "ro")
+	}
+	if err := n.bindMount(stagingPath, targetPath, options); err != nil {
+		return nil, status.Errorf(codes.Internal, "bind mount %s -> %s: %v", stagingPath, targetPath, err)
+	}
+	return &csi.NodePublishVolumeResponse{}, nil
+}
+
+// NodeUnpublishVolume 卸载 target 路径（普通卸载失败时 lazy detach 兜底，幂等）。
+func (n *NodeServer) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
+	targetPath := req.GetTargetPath()
+	if req.GetVolumeId() == "" || targetPath == "" {
+		return nil, status.Error(codes.InvalidArgument, "volume id and target path are required")
+	}
+	lock := n.lockFor(req.GetVolumeId())
+	lock.Lock()
+	defer lock.Unlock()
+	mounted, err := n.isMountpoint(targetPath)
+	if err != nil || !mounted {
+		return &csi.NodeUnpublishVolumeResponse{}, nil
+	}
+	if err := n.unmountTarget(targetPath); err != nil {
+		klog.Warningf("unmount %s failed (%v), lazy detach", targetPath, err)
+		if err := n.unmount(targetPath); err != nil {
+			return nil, status.Errorf(codes.Internal, "lazy unmount %s: %v", targetPath, err)
+		}
+	}
+	return &csi.NodeUnpublishVolumeResponse{}, nil
+}
+
+func (n *NodeServer) stagingHealthy(stagingPath string) error {
+	mounted, err := n.isMountpoint(stagingPath)
+	if err != nil {
+		return err
+	}
+	if !mounted {
+		return fmt.Errorf("not a mount point")
+	}
+	// FUSE 连接死亡时 findmnt 仍显示挂载，但 statfs 返回 ENOTCONN。
+	return n.statfs(stagingPath)
+}
+
+func (n *NodeServer) restage(ctx context.Context, req *csi.NodePublishVolumeRequest) error {
+	volumeID := req.GetVolumeId()
+	stagingPath := req.GetStagingTargetPath()
+	if err := n.mountPods.Delete(ctx, volumeID); err != nil {
+		return status.Errorf(codes.Internal, "delete stale mount pod: %v", err)
+	}
+	if mounted, _ := n.isMountpoint(stagingPath); mounted {
+		if err := n.unmount(stagingPath); err != nil {
+			return status.Errorf(codes.Internal, "unmount dead staging %s: %v", stagingPath, err)
+		}
+	}
+	n.staged.Delete(volumeID)
+	_, err := n.stage(ctx, &csi.NodeStageVolumeRequest{
+		VolumeId:          volumeID,
+		StagingTargetPath: stagingPath,
+		VolumeCapability:  req.GetVolumeCapability(),
+		Secrets:           req.GetSecrets(),
+	})
+	return err
 }
 
 // NodeGetCapabilities 声明 node 侧能力。
