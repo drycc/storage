@@ -39,6 +39,8 @@ spec:
         prometheus.io/scrape: "true"
       labels:
         app: drycc-storage
+        app.kubernetes.io/name: {{ include "common.names.name" . | quote }}
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
     spec:
       affinity:
         podAffinity: {{- include "common.affinities.pods" (dict "type" .Values.podAffinityPreset.type "component" "" "extraMatchLabels" .Values.podAffinityPreset.extraMatchLabels "topologyKey" "" "context" $) | nindent 10 }}
