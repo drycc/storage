@@ -37,7 +37,11 @@ spec:
         prometheus.io/path: /metrics
         prometheus.io/port: "9200"
         prometheus.io/scrape: "true"
-        checksum/storage-creds: {{ include (print $.Template.BasePath "/storage-secret-creds.yaml") . | sha256sum }}
+        # Hash only the explicit credential values: the Secret's random
+        # fallback differs between the two renders (Secret resource and this
+        # annotation), so hashing the template would restart all pods on the
+        # first no-op upgrade after a default install.
+        checksum/storage-creds: {{ printf "%s\n%s" .Values.accesskey .Values.secretkey | sha256sum }}
       labels:
         app: drycc-storage
         app.kubernetes.io/name: {{ include "common.names.name" . | quote }}

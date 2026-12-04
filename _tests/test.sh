@@ -8,6 +8,9 @@ RUSTFS_SECRET_KEY=f4c4281665bc11ee8e0400163e04a9cd
 
 command -v curl > /dev/null || { echo "ERROR: curl is required to verify otelcol metrics" >&2; exit 1; }
 
+# Per-run rclone config dir: never touch a pre-existing /tmp/.config/rclone.
+RCLONE_CONFIG_DIR=$(mktemp -d /tmp/storage-test-rclone.XXXXXX)
+
 function start-storage {
   mkdir -p "${BASE_DIR}/data"
   podman run --rm -d --name test-storage-otelcol --pull=never \
@@ -26,7 +29,7 @@ function clean_before_exit {
   # delay before exiting, so stdout/stderr flushes through the logging system
   podman kill test-storage test-storage-otelcol 2>/dev/null || true
   rm -rf "${BASE_DIR}/data"
-  rm -rf /tmp/.config/rclone
+  rm -rf "${RCLONE_CONFIG_DIR}"
 }
 trap clean_before_exit EXIT
 
@@ -39,8 +42,7 @@ function main {
   wait-for-port --host="${S3_IP}" 9000
   echo -e "\\033[32m---> S3 service ${S3_IP}:9000 ready...\\033[0m"
   # test by rclone client
-  mkdir -p /tmp/.config/rclone
-  cat > /tmp/.config/rclone/rclone.conf << EOF
+  cat > "${RCLONE_CONFIG_DIR}/rclone.conf" << EOF
 [storage]
 type = s3
 provider = Other
@@ -48,20 +50,20 @@ endpoint = ${S3_ENDPOINT}
 access_key_id = ${RUSTFS_ACCESS_KEY}
 secret_access_key = ${RUSTFS_SECRET_KEY}
 EOF
-  rclone --config /tmp/.config/rclone/rclone.conf mkdir storage:test
-  rclone --config /tmp/.config/rclone/rclone.conf copyto "${BASE_DIR}"/test.sh storage:test/test.sh
+  rclone --config "${RCLONE_CONFIG_DIR}/rclone.conf" mkdir storage:test
+  rclone --config "${RCLONE_CONFIG_DIR}/rclone.conf" copyto "${BASE_DIR}"/test.sh storage:test/test.sh
   # verify rustfs OTLP metrics arrive at the collector's prometheus exporter
   echo -e "\\033[32m---> Waiting for rustfs_* metrics on ${OTELCOL_IP}:9200\\033[0m"
   metrics_found=false
   for _ in $(seq 1 24); do
-    if curl -fsS "http://${OTELCOL_IP}:9200/metrics" 2>/dev/null | grep -q '^rustfs_'; then
+    if curl -fsS --connect-timeout 5 --max-time 15 "http://${OTELCOL_IP}:9200/metrics" 2>/dev/null | grep '^rustfs_' > /dev/null; then
       metrics_found=true
       break
     fi
     sleep 5
   done
   if [ "$metrics_found" != true ]; then
-    echo "ERROR: no rustfs_* metrics on http://${OTELCOL_IP}:9200/metrics after 120s; OTLP delivery is broken" >&2
+    echo "ERROR: no rustfs_* metrics on http://${OTELCOL_IP}:9200/metrics after 24 attempts; OTLP delivery is broken" >&2
     exit 1
   fi
 }

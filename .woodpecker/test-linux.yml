@@ -11,6 +11,10 @@ steps:
 - name: test-linux
   image: bash
   commands:
+  # Public fallbacks keep fork PRs (which receive no secrets) working;
+  # trusted push/tag runs and same-repo PRs still use the secret values.
+  - export DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
+  - export CODENAME=${CODENAME:-bookworm}
   - make test
   environment:
     CODENAME:
