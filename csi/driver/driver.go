@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"github.com/drycc/storage/csi/k8s"
 	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
@@ -31,6 +32,8 @@ type Config struct {
 	MountPodImage        string
 	Namespace            string
 	ResourceRequirements corev1.ResourceRequirements // mount pod 的默认资源
+	// MountPods 是本节点的 mount pod 管理器，Node service 依赖（Task 5）。
+	MountPods *k8s.MountPodManager
 }
 
 // Driver 装配 CSI 各 service 并运行 gRPC server。

@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -14,7 +15,9 @@ import (
 	"syscall"
 
 	"github.com/drycc/storage/csi/driver"
+	"github.com/drycc/storage/csi/k8s"
 	"github.com/drycc/storage/csi/mounter"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
 )
 
@@ -57,6 +60,7 @@ func runDriver(args []string) error {
 		endpoint          = fs.String("endpoint", "unix:///csi/csi.sock", "CSI gRPC endpoint")
 		nodeID            = fs.String("nodeid", os.Getenv("NODE_NAME"), "node id (defaults to NODE_NAME)")
 		mountPodImage     = fs.String("mount-pod-image", "", "image used for mount pods")
+		mountPodResources = fs.String("mount-pod-resources", "", "mount pod resource requirements as JSON, e.g. {\"requests\":{\"memory\":\"64Mi\"}}")
 		kubeletPluginsDir = fs.String("kubelet-plugins-dir", "/var/lib/kubelet/plugins", "kubelet plugins directory")
 		kubeletPodsDir    = fs.String("kubelet-pods-dir", "/var/lib/kubelet/pods", "kubelet pods directory")
 		namespace         = fs.String("namespace", "", "namespace for mount pods (defaults to the pod's service account namespace)")
@@ -67,6 +71,12 @@ func runDriver(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	var mountPodRes corev1.ResourceRequirements
+	if *mountPodResources != "" {
+		if err := json.Unmarshal([]byte(*mountPodResources), &mountPodRes); err != nil {
+			return fmt.Errorf("parse --mount-pod-resources: %w", err)
+		}
+	}
 	ns := *namespace
 	if ns == "" {
 		data, err := os.ReadFile(serviceAccountNamespacePath)
@@ -75,14 +85,20 @@ func runDriver(args []string) error {
 		}
 		ns = strings.TrimSpace(string(data))
 	}
+	clientset, err := k8s.NewClientset()
+	if err != nil {
+		return err
+	}
 	d, err := driver.NewDriver(&driver.Config{
-		DriverName:        *driverName,
-		Endpoint:          *endpoint,
-		NodeID:            *nodeID,
-		KubeletPluginsDir: *kubeletPluginsDir,
-		KubeletPodsDir:    *kubeletPodsDir,
-		MountPodImage:     *mountPodImage,
-		Namespace:         ns,
+		DriverName:           *driverName,
+		Endpoint:             *endpoint,
+		NodeID:               *nodeID,
+		KubeletPluginsDir:    *kubeletPluginsDir,
+		KubeletPodsDir:       *kubeletPodsDir,
+		MountPodImage:        *mountPodImage,
+		Namespace:            ns,
+		ResourceRequirements: mountPodRes,
+		MountPods:            k8s.NewMountPodManager(clientset, *mountPodImage, ns, *nodeID, mountPodRes),
 	})
 	if err != nil {
 		return err
