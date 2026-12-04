@@ -17,3 +17,13 @@ func PodName(volumeID, nodeID string) string {
 func BucketFromVolumeID(volumeID string) string {
 	return volumeID
 }
+
+// NodeLabelValue 返回用于 pod 标签的节点标识：≤63 字符（标签值上限）。
+// 短名原样保留；超长名用稳定哈希。完整节点名始终在 pod spec.nodeName 中。
+func NodeLabelValue(nodeID string) string {
+	if len(nodeID) <= 63 {
+		return nodeID
+	}
+	sum := sha1.Sum([]byte(nodeID))
+	return hex.EncodeToString(sum[:])[:16]
+}

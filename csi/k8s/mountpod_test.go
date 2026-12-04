@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/drycc/storage/csi/volumeid"
@@ -150,11 +151,13 @@ func TestDeleteIdempotent(t *testing.T) {
 func TestCleanupOrphans(t *testing.T) {
 	keep := mountPodFixture("keep", "node-1", corev1.PodRunning)
 	orphan := mountPodFixture("orphan", "node-1", corev1.PodRunning)
+	partial := mountPodFixture("partial", "node-1", corev1.PodRunning)
 	otherNode := mountPodFixture("other", "node-2", corev1.PodRunning)
-	m := newTestManager(keep, orphan, otherNode)
+	m := newTestManager(keep, orphan, otherNode, partial)
 	existingDir := t.TempDir()
 	m.statFn = func(path string) (os.FileInfo, error) {
-		if path == keep.Spec.Volumes[0].HostPath.Path {
+		// 只有 keep 的完整 staging 挂载路径存在；orphan 的 globalmount 已消失。
+		if path == keep.Spec.Volumes[0].HostPath.Path+"/globalmount" {
 			return os.Stat(existingDir)
 		}
 		return nil, os.ErrNotExist
@@ -170,5 +173,26 @@ func TestCleanupOrphans(t *testing.T) {
 	}
 	if _, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), otherNode.Name, metav1.GetOptions{}); err != nil {
 		t.Errorf("其他节点的 pod 不应被回收: %v", err)
+	}
+	if _, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), partial.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("父目录在但 globalmount 消失的 pod 也算孤儿，应回收: %v", err)
+	}
+}
+
+func TestEnsureLongNodeName(t *testing.T) {
+	m := newTestManager()
+	m.nodeID = strings.Repeat("n", 100)
+	if err := m.Ensure(context.Background(), "bucket-a", []string{"cmd"}, nil, "/staging/bucket-a"); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	pod, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), volumeid.PodName("bucket-a", m.nodeID), metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get pod: %v", err)
+	}
+	if len(pod.Labels["storage.drycc.cc/node"]) > 63 {
+		t.Errorf("节点标签值超过 63 字符: %q", pod.Labels["storage.drycc.cc/node"])
+	}
+	if pod.Spec.NodeName != m.nodeID {
+		t.Errorf("spec.nodeName 必须保留完整节点名")
 	}
 }

@@ -29,3 +29,20 @@ func TestBucketFromVolumeID(t *testing.T) {
 		t.Errorf("BucketFromVolumeID = %q, want my-bucket", got)
 	}
 }
+
+func TestNodeLabelValue(t *testing.T) {
+	if got := NodeLabelValue("node-1"); got != "node-1" {
+		t.Errorf("短节点名应原样保留，实际 %q", got)
+	}
+	long := strings.Repeat("a", 100)
+	got := NodeLabelValue(long)
+	if len(got) > 63 {
+		t.Errorf("长节点名的标签值超限: %d", len(got))
+	}
+	if got != NodeLabelValue(long) {
+		t.Error("同一名称应得到同一哈希")
+	}
+	if got == NodeLabelValue(strings.Repeat("b", 100)) {
+		t.Error("不同名称应得到不同哈希")
+	}
+}

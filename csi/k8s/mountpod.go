@@ -80,7 +80,7 @@ func (m *MountPodManager) Delete(ctx context.Context, volumeID string) error {
 // driver 启动时调用（节点重启后 kubelet 清理了卷目录，但 mount pod 可能残留）。
 // stagingRoot 之外的 hostPath 一律不动。
 func (m *MountPodManager) CleanupOrphans(ctx context.Context, stagingRoot string) error {
-	selector := labels.Set{"app": mountPodAppLabel, nodeLabel: m.nodeID}.AsSelector().String()
+	selector := labels.Set{"app": mountPodAppLabel, nodeLabel: volumeid.NodeLabelValue(m.nodeID)}.AsSelector().String()
 	pods, err := m.client.CoreV1().Pods(m.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return fmt.Errorf("list mount pods: %w", err)
@@ -91,7 +91,8 @@ func (m *MountPodManager) CleanupOrphans(ctx context.Context, stagingRoot string
 		if hostPath == "" || !withinRoot(hostPath, stagingRoot) {
 			continue
 		}
-		if _, err := m.statFn(hostPath); err == nil {
+		// 检查确切的 staging 挂载路径（父目录可能残留）。
+		if _, err := m.statFn(hostPath + "/globalmount"); err == nil {
 			continue // staging 目录仍在，挂载可能存活，保留
 		} else if !os.IsNotExist(err) {
 			return fmt.Errorf("stat staging dir %s: %w", hostPath, err)
@@ -112,7 +113,7 @@ func (m *MountPodManager) buildPod(name, volumeID string, command []string, env 
 			Labels: map[string]string{
 				"app":       mountPodAppLabel,
 				volumeLabel: volumeID,
-				nodeLabel:   m.nodeID,
+				nodeLabel:   volumeid.NodeLabelValue(m.nodeID),
 			},
 		},
 		Spec: corev1.PodSpec{
