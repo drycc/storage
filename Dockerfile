@@ -1,5 +1,7 @@
 ARG CODENAME
 ARG MOUNTPOINT_S3_DRIVER_VERSION=v2.9.2
+# 多架构 manifest digest：钉版必须同时钉 tag 与 digest，防止上游重打 tag。
+ARG MOUNTPOINT_S3_DRIVER_DIGEST=sha256:273fdf259b12e51458bcb8f58c7bd288cd36f4ec8cc1415817af343ff2f5867d
 
 # csi-driver 构建 stage（复用 drycc 统一的 go-dev 工具链）
 # go 由 install-stack 装在 /opt/drycc/go；build 阶段不经 init-stack entrypoint，需显式 PATH。
@@ -15,7 +17,7 @@ RUN CGO_ENABLED=0 go build \
       -o /csi-driver ./cmd/driver
 
 # Mountpoint for S3 二进制来源（仅借二进制；多架构 manifest 由 buildx 按平台解析）
-FROM public.ecr.aws/mountpoint-s3-csi-driver/aws-mountpoint-s3-csi-driver:${MOUNTPOINT_S3_DRIVER_VERSION} AS mountpoint
+FROM public.ecr.aws/mountpoint-s3-csi-driver/aws-mountpoint-s3-csi-driver:${MOUNTPOINT_S3_DRIVER_VERSION}@${MOUNTPOINT_S3_DRIVER_DIGEST} AS mountpoint
 
 FROM registry.drycc.cc/drycc/base:${CODENAME}
 
@@ -49,6 +51,11 @@ RUN groupadd drycc --gid ${DRYCC_GID} \
   && echo "${GEESUM}  /tmp/geesefs" | sha256sum -c - \
   && install -m 0755 /tmp/geesefs /usr/bin/geesefs \
   && rm -f /tmp/geesefs \
+  && install -d /usr/share/licenses/mountpoint /usr/share/licenses/geesefs \
+  && curl -fsSL --retry 3 -o /usr/share/licenses/mountpoint/LICENSE \
+       https://raw.githubusercontent.com/awslabs/mountpoint-s3/main/LICENSE \
+  && curl -fsSL --retry 3 -o /usr/share/licenses/geesefs/LICENSE \
+       https://raw.githubusercontent.com/yandex-cloud/geesefs/master/LICENSE \
   && rm -rf \
       /usr/share/doc \
       /usr/share/man \
