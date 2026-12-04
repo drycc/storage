@@ -1,0 +1,17 @@
+labels:
+  type: exec
+  platform: linux/amd64
+
+steps:
+- name: test-chart
+  image: bash
+  commands:
+  - helm dependency update charts/storage
+  - helm lint charts/storage
+  - helm template drycc charts/storage --set accesskey=test-access --set secretkey=test-secret > /dev/null
+  - helm template drycc charts/storage --set accesskey=test-access --set secretkey=test-secret --set nameOverride=custom > /dev/null
+  when:
+    event:
+    - push
+    - pull_request
+    - tag

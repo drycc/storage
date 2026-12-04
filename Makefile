@@ -28,6 +28,6 @@ podman-build:
 podman-buildx:
 	podman buildx build --build-arg CODENAME=${CODENAME} --platform ${PLATFORM} -t ${IMAGE} . --push
 
-deploy: build podman-build podman-push
+deploy: podman-build podman-push
 
-.PHONY: all bootstrap build test podman-build deploy
+.PHONY: all test podman-build deploy

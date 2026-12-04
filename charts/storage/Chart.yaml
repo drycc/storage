@@ -10,4 +10,4 @@ description: Object Storage in Kubernetes, used by Drycc Workflow.
 maintainers:
 - name: Drycc Team
   email: engineering@drycc.com
-version:  v4.0.0
+version: 4.0.1

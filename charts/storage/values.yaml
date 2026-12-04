@@ -3,6 +3,7 @@ imagePullPolicy: "Always"
 imageTag: "canary"
 imageRegistry: "registry.drycc.cc"
 
+# Resources for the main rustfs container only.
 resources: {}
   # limits:
   #   cpu: 200m
@@ -10,6 +11,12 @@ resources: {}
   # requests:
   #   cpu: 100m
   #   memory: 30Mi
+
+# Resources for the otelcol sidecar only. The default memory limit matches
+# the collector's own memory_limiter (256Mi) in rootfs/etc/otelcol/otelcol.yaml.
+otelcolResources:
+  limits:
+    memory: 256Mi
 
 # The following parameters are configured only when using an on-cluster object storage instance
 nodeAffinityPreset:

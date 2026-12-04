@@ -4,6 +4,8 @@ receivers:
     protocols:
       grpc:                                  # OTLP gRPC receiver for rustfs metrics data
         endpoint: 0.0.0.0:4317               # gRPC endpoint for receiving metrics
+      http:                                  # OTLP HTTP receiver used by rustfs --obs-endpoint
+        endpoint: 0.0.0.0:4318               # HTTP endpoint for receiving metrics
 processors:
   batch:                                     # Batch processor to improve throughput
     timeout: 5s                              # Maximum time to wait before sending a batch
