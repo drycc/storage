@@ -13,8 +13,7 @@ esac
 DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
 CODENAME=${CODENAME:-trixie}
 VERSION=${VERSION:-git-$(git rev-parse --short HEAD)}
-export DEV_REGISTRY CODENAME VERSION
-IMAGE=$DEV_REGISTRY/drycc/storage:$VERSION
+export DEV_REGISTRY CODENAME
 NAMESPACE=storage-e2e
 BUCKET=e2e-bucket-$BACKEND
 PV_NAME=csi-e2e-$BACKEND
@@ -27,6 +26,11 @@ if [ "${E2E_REUSE:-0}" = "1" ]; then
 else
   CLUSTER=drycc-csi-e2e-${E2E_SUFFIX:-$$-$(date +%s)}
 fi
+
+# 镜像 tag 按集群隔离：并发 E2E 不会在 podman 本地存储里互相覆盖同一 tag。
+VERSION="$VERSION-$CLUSTER"
+export VERSION
+IMAGE=$DEV_REGISTRY/drycc/storage:$VERSION
 
 # 复用模式必须用该集群固定的 kubeconfig 路径；一次性集群用 mktemp。
 if [ -z "${KUBECONFIG:-}" ]; then
