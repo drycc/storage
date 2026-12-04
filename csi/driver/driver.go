@@ -40,7 +40,7 @@ type Config struct {
 type Driver struct {
 	cfg      Config
 	identity *IdentityServer
-	node     csi.NodeServer // Task 5 挂接；nil 时只提供 Identity
+	node     *NodeServer // nil 时只提供 Identity
 }
 
 // NewDriver 校验并回填 Config，装配 Identity service。
@@ -70,6 +70,14 @@ func NewDriver(cfg *Config) (*Driver, error) {
 // MountPodManager 返回本节点的 mount pod 管理器（未配置时为 nil）。
 func (d *Driver) MountPodManager() *k8s.MountPodManager {
 	return d.cfg.MountPods
+}
+
+// CleanupDeadMounts 清扫本节点所有卷的死 F 挂载（启动时调用，见 NodeServer.CleanupDeadMounts）。
+func (d *Driver) CleanupDeadMounts(pluginRoot string) error {
+	if d.node == nil {
+		return nil
+	}
+	return d.node.CleanupDeadMounts(pluginRoot)
 }
 
 // Run 启动 gRPC server 并阻塞，直到 ctx 取消。

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ type fakeMountPods struct {
 	stagingParent string
 	onDelete      func()
 	onEnsure      func(stagingParent string)
+	deleteCtxErr  error
 }
 
 func (f *fakeMountPods) Ensure(_ context.Context, _ string, command []string, env []corev1.EnvVar, stagingParent string) error {
@@ -37,10 +39,11 @@ func (f *fakeMountPods) Ensure(_ context.Context, _ string, command []string, en
 	return nil
 }
 
-func (f *fakeMountPods) Delete(_ context.Context, _ string) error {
+func (f *fakeMountPods) Delete(ctx context.Context, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteCalls++
+	f.deleteCtxErr = ctx.Err()
 	if f.onDelete != nil {
 		f.onDelete()
 	}
@@ -52,6 +55,7 @@ func newTestNodeServer(pods MountPods) *NodeServer {
 		nodeID:         "node-1",
 		mountPods:      pods,
 		isMountpoint:   func(string) (bool, error) { return true, nil },
+		statfs:         func(string) (*unix.Statfs_t, error) { return &unix.Statfs_t{}, nil },
 		unmount:        func(string) error { return nil },
 		stageTimeout:   500 * time.Millisecond,
 		unstageTimeout: 500 * time.Millisecond,
@@ -204,6 +208,9 @@ func TestNodeGetCapabilities(t *testing.T) {
 	}
 	if !got[csi.NodeServiceCapability_RPC_GET_VOLUME_STATS] {
 		t.Error("缺少 GET_VOLUME_STATS")
+	}
+	if !got[csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP] {
+		t.Error("缺少 VOLUME_MOUNT_GROUP（kubelet 仅在该能力声明后才传 fsGroup）")
 	}
 }
 
@@ -425,5 +432,83 @@ func TestNodeGetVolumeStatsInvalidPath(t *testing.T) {
 	}
 	if _, err := n.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{VolumeId: "b"}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("缺 volumePath 应为 InvalidArgument，实际 %v", err)
+	}
+}
+
+func TestNodeStageVolumeCleanupUsesLiveContext(t *testing.T) {
+	pods := &fakeMountPods{}
+	n := newTestNodeServer(pods)
+	n.isMountpoint = func(string) (bool, error) { return false, nil }
+	n.stageTimeout = 5 * time.Second // 不由超时触发，而是模拟 kubelet 取消 RPC
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	_, err := n.NodeStageVolume(ctx, stageRequest("b",
+		map[string]string{"accessKeyID": "AK", "secretAccessKey": "SK"}, filepath.Join(t.TempDir(), "globalmount")))
+	if status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("code = %v, want DeadlineExceeded (err=%v)", status.Code(err), err)
+	}
+	if pods.deleteCalls != 1 {
+		t.Fatalf("deleteCalls = %d, want 1", pods.deleteCalls)
+	}
+	if pods.deleteCtxErr != nil {
+		t.Errorf("超时清理的 Delete 不应使用已取消的 RPC ctx: %v", pods.deleteCtxErr)
+	}
+}
+
+func TestStageCleansDeadMount(t *testing.T) {
+	base := t.TempDir()
+	staging := filepath.Join(base, "globalmount")
+	mounted := true
+	statfsDead := true
+	lazyCalls := 0
+	pods := &fakeMountPods{}
+	n := newTestNodeServer(pods)
+	n.isMountpoint = func(string) (bool, error) { return mounted, nil }
+	n.statfs = func(string) (*unix.Statfs_t, error) {
+		if statfsDead {
+			return nil, unix.ENOTCONN
+		}
+		return &unix.Statfs_t{}, nil
+	}
+	n.unmount = func(string) error { lazyCalls++; mounted = false; return nil }
+	pods.onEnsure = func(string) { mounted = true; statfsDead = false }
+	_, err := n.NodeStageVolume(context.Background(), stageRequest("b",
+		map[string]string{"accessKeyID": "AK", "secretAccessKey": "SK"}, staging))
+	if err != nil {
+		t.Fatalf("NodeStageVolume 应自愈死挂载: %v", err)
+	}
+	if lazyCalls != 1 {
+		t.Errorf("死挂载应被 lazy unmount，lazyCalls = %d", lazyCalls)
+	}
+	if pods.deleteCalls != 1 {
+		t.Errorf("应删除旧 mount pod 再重建，deleteCalls = %d", pods.deleteCalls)
+	}
+	if pods.ensureCalls != 1 {
+		t.Errorf("ensureCalls = %d, want 1", pods.ensureCalls)
+	}
+}
+
+func TestCleanupDeadMounts(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"vol-dead", "vol-healthy"} {
+		if err := os.MkdirAll(filepath.Join(root, v, "globalmount"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := newTestNodeServer(&fakeMountPods{})
+	n.isMountpoint = func(string) (bool, error) { return true, nil }
+	n.statfs = func(path string) (*unix.Statfs_t, error) {
+		if strings.Contains(path, "vol-dead") {
+			return nil, unix.ENOTCONN
+		}
+		return &unix.Statfs_t{}, nil
+	}
+	var cleaned []string
+	n.unmount = func(path string) error { cleaned = append(cleaned, path); return nil }
+	if err := n.CleanupDeadMounts(root); err != nil {
+		t.Fatalf("CleanupDeadMounts: %v", err)
+	}
+	if len(cleaned) != 1 || !strings.Contains(cleaned[0], "vol-dead") {
+		t.Errorf("只应清理死挂载，实际 %v", cleaned)
 	}
 }

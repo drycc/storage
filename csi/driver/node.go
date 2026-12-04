@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -109,6 +110,15 @@ func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest)
 			return &csi.NodeStageVolumeResponse{}, nil
 		}
 	}
+	// 清理此前 mount pod 死亡留下的死 FUSE 挂载；否则 kubelet 的 MountDevice mkdir 会直接失败。
+	if cleaned, err := n.cleanDeadMount(stagingPath); err != nil {
+		return nil, status.Errorf(codes.Internal, "clean dead staging mount: %v", err)
+	} else if cleaned {
+		// 死挂载说明旧 mount pod 的后端进程已死，删旧 pod 以便 Ensure 重建。
+		if err := n.mountPods.Delete(ctx, volumeID); err != nil {
+			return nil, status.Errorf(codes.Internal, "delete stale mount pod: %v", err)
+		}
+	}
 	if err := os.MkdirAll(stagingPath, 0o750); err != nil {
 		return nil, status.Errorf(codes.Internal, "create staging dir: %v", err)
 	}
@@ -117,7 +127,8 @@ func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest)
 	}
 	if err := n.waitMounted(ctx, stagingPath, n.stageTimeout); err != nil {
 		// 超时：回收 mount pod，避免 Failed 残留阻塞 kubelet 重试。
-		if delErr := n.mountPods.Delete(ctx, volumeID); delErr != nil {
+		// 用 WithoutCancel：此时 RPC ctx 可能已被 kubelet 取消，清理动作必须仍然生效。
+		if delErr := n.mountPods.Delete(context.WithoutCancel(ctx), volumeID); delErr != nil {
 			klog.Warningf("cleanup mount pod for volume %s after stage timeout: %v", volumeID, delErr)
 		}
 		return nil, status.Errorf(codes.DeadlineExceeded, "mount at %s not ready: %v", stagingPath, err)
@@ -276,6 +287,8 @@ func (n *NodeServer) NodeGetCapabilities(_ context.Context, _ *csi.NodeGetCapabi
 		Capabilities: []*csi.NodeServiceCapability{
 			capability(csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME),
 			capability(csi.NodeServiceCapability_RPC_GET_VOLUME_STATS),
+			// kubelet 仅在声明该能力后才把 fsGroup 作为 volume_mount_group 传入。
+			capability(csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP),
 		},
 	}, nil
 }
@@ -283,6 +296,45 @@ func (n *NodeServer) NodeGetCapabilities(_ context.Context, _ *csi.NodeGetCapabi
 // NodeGetInfo 返回节点标识；无拓扑限制。
 func (n *NodeServer) NodeGetInfo(_ context.Context, _ *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
+}
+
+// cleanDeadMount 清理 path 上的死 FUSE 挂载（mount pod 死亡后宿主上的残留）。
+// 健康挂载不动；返回是否执行了卸载。
+func (n *NodeServer) cleanDeadMount(path string) (bool, error) {
+	mounted, err := n.isMountpoint(path)
+	if err != nil || !mounted {
+		return false, nil
+	}
+	if _, err := n.statfs(path); err == nil {
+		return false, nil
+	}
+	klog.Warningf("cleaning dead FUSE mount at %s", path)
+	if err := n.unmount(path); err != nil {
+		return false, fmt.Errorf("lazy unmount dead mount %s: %w", path, err)
+	}
+	return true, nil
+}
+
+// CleanupDeadMounts 清扫 pluginRoot 下所有卷的死 FUSE 挂载（driver 启动时调用）。
+// 健康挂载（driver 升级后存活的存量卷）不受影响。
+func (n *NodeServer) CleanupDeadMounts(pluginRoot string) error {
+	entries, err := os.ReadDir(pluginRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := n.cleanDeadMount(filepath.Join(pluginRoot, entry.Name(), "globalmount")); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (n *NodeServer) lockFor(volumeID string) *sync.Mutex {

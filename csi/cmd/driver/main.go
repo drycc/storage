@@ -113,5 +113,8 @@ func runDriver(args []string) error {
 	if err := mgr.CleanupOrphans(ctx, pluginRoot); err != nil {
 		klog.Warningf("cleanup orphan mount pods: %v", err)
 	}
+	if err := d.CleanupDeadMounts(pluginRoot); err != nil {
+		klog.Warningf("cleanup dead mounts: %v", err)
+	}
 	return d.Run(ctx)
 }
