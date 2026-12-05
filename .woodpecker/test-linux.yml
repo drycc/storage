@@ -12,8 +12,7 @@ steps:
   image: bash
   commands:
   - make test
-  - make csi-go-test
-  - make csi-go-lint
+  - make csi-go-check
   environment:
     CODENAME:
       from_secret: codename
@@ -24,3 +23,4 @@ steps:
     - push
     - pull_request
     - tag
+    - cron

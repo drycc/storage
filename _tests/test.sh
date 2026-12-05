@@ -13,6 +13,8 @@ RCLONE_CONFIG_DIR=$(mktemp -d /tmp/storage-test-rclone.XXXXXX)
 
 function start-storage {
   mkdir -p "${BASE_DIR}/data"
+  # 清理上次运行（尤其被中断的 CI）残留的同名容器，避免名字冲突。
+  podman rm -f test-storage test-storage-otelcol 2>/dev/null || true
   podman run --rm -d --name test-storage-otelcol --pull=never \
     "${STORAGE_IMAGE}" \
     otelcol --config=/etc/otelcol/otelcol.yaml
@@ -27,11 +29,26 @@ function start-storage {
 # shellcheck disable=SC2317
 function clean_before_exit {
   # delay before exiting, so stdout/stderr flushes through the logging system
-  podman kill test-storage test-storage-otelcol 2>/dev/null || true
+  podman rm -f test-storage test-storage-otelcol 2>/dev/null || true
   rm -rf "${BASE_DIR}/data"
   rm -rf "${RCLONE_CONFIG_DIR}"
 }
 trap clean_before_exit EXIT
+
+# print_container_diagnostics <name>: dump the state and recent logs of a
+# test-owned container BEFORE the EXIT trap removes it. Without this, a
+# port-wait failure leaves no evidence to tell "rustfs slow/alive" apart
+# from "rustfs crashed/OOM" or container networking trouble (daily cron
+# pipelines 524/525 failed with no diagnosable output).
+function print_container_diagnostics {
+  local name=$1
+  echo "diagnostics: container ${name}" >&2
+  podman inspect --type container --format \
+    '  state: {{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}' \
+    "${name}" >&2 || echo "  (container already removed)" >&2
+  echo "  recent logs:" >&2
+  podman logs --tail 40 "${name}" >&2 2>&1 || true
+}
 
 function main {
   start-storage
@@ -39,7 +56,12 @@ function main {
   S3_ENDPOINT=http://${S3_IP}:9000
   # wait for port
   echo -e "\\033[32m---> Waitting for ${S3_IP}:9000\\033[0m"
-  wait-for-port --host="${S3_IP}" 9000
+  if ! wait-for-port --host="${S3_IP}" --timeout 120 9000; then
+    echo "ERROR: S3 port 9000 on ${S3_IP} did not open within 120s" >&2
+    print_container_diagnostics test-storage
+    print_container_diagnostics test-storage-otelcol
+    exit 1
+  fi
   echo -e "\\033[32m---> S3 service ${S3_IP}:9000 ready...\\033[0m"
   # test by rclone client
   cat > "${RCLONE_CONFIG_DIR}/rclone.conf" << EOF

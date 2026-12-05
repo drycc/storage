@@ -24,7 +24,11 @@ csi-go-test:
 	${DEV_ENV_CMD} sh -c 'cd csi && go test ./...'
 
 csi-go-lint:
-	${DEV_ENV_CMD} sh -c 'cd csi && golangci-lint run'
+	${DEV_ENV_CMD} sh -c 'cd csi && golangci-lint run -v --timeout=20m'
+
+# Keep test and lint in one container so lint reuses the Go module/build caches.
+csi-go-check:
+	${DEV_ENV_CMD} sh -c 'cd csi && go test ./... && golangci-lint run -v --timeout=20m'
 
 podman-build:
 	# build the main image
@@ -36,4 +40,4 @@ podman-buildx:
 
 deploy: podman-build podman-push
 
-.PHONY: all test podman-build deploy
+.PHONY: all test podman-build deploy csi-go-check

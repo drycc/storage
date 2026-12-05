@@ -4,6 +4,10 @@
 # 开关：E2E_REUSE=1（复用固定名集群，仅开发）、E2E_KEEP=1（失败现场保留集群）。
 set -Eeuo pipefail
 
+# 每次运行使用独立的临时目录，退出时清理（E2E_KEEP=1 时保留供调试）。
+E2E_TMP=${E2E_TMP:-$(mktemp -d /tmp/drycc-csi-e2e.XXXXXX)}
+mkdir -p "$E2E_TMP/bin"
+
 BACKEND=${BACKEND:-mountpoint}
 case "$BACKEND" in
   mountpoint|geesefs) ;;
@@ -16,7 +20,10 @@ VERSION=${VERSION:-git-$(git rev-parse --short HEAD)}
 export DEV_REGISTRY CODENAME
 NAMESPACE=storage-e2e
 BUCKET=e2e-bucket-$BACKEND
-PV_NAME=csi-e2e-$BACKEND
+PV_NAME=${PV_NAME:-csi-e2e-$BACKEND}
+# PVC 名与凭证 Secret 名可覆盖（联调脚本用 controller 的命名）
+PVC_NAME=${PVC_NAME:-$PV_NAME}
+SECRET_NAME=${SECRET_NAME:-csi-e2e-creds}
 WORKLOAD=csi-e2e-workload
 ACCESS_KEY=e2e-access-key
 SECRET_KEY=e2e-secret-key-7c0f9a2b4d
@@ -33,17 +40,25 @@ export VERSION
 IMAGE=$DEV_REGISTRY/drycc/storage:$VERSION
 
 # 复用模式必须用该集群固定的 kubeconfig 路径；一次性集群用 mktemp。
+mkdir -p "$HOME/.cache/drycc-csi-e2e"
 if [ -z "${KUBECONFIG:-}" ]; then
   if [ "${E2E_REUSE:-0}" = "1" ]; then
-    export KUBECONFIG="/tmp/opencode/e2e-kubeconfig-$CLUSTER"
+    export KUBECONFIG="$HOME/.cache/drycc-csi-e2e/kubeconfig-$CLUSTER"
   else
-    KUBECONFIG=$(mktemp /tmp/opencode/e2e-kubeconfig.XXXXXX)
+    KUBECONFIG=$(mktemp "$E2E_TMP/kubeconfig.XXXXXX")
     export KUBECONFIG
   fi
 fi
-export PATH=/tmp/opencode/bin:$PATH
+export PATH="$E2E_TMP/bin:$PATH"
 if ! command -v docker > /dev/null && command -v podman > /dev/null; then
   export KIND_EXPERIMENTAL_PROVIDER=podman
+  # kind tails node logs for the systemd readiness line; rootless Podman's
+  # journald relay can miss it. Keep the workaround local to this E2E run.
+  cat > "$E2E_TMP/containers.conf" << 'EOF'
+[containers]
+log_driver = "k8s-file"
+EOF
+  export CONTAINERS_CONF="$E2E_TMP/containers.conf"
 fi
 
 log() { echo -e "\033[32m==> $*\033[0m"; }
@@ -66,22 +81,25 @@ cleanup() {
     kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" 2>/dev/null
     rm -f "$KUBECONFIG"
   fi
+  if [ "${E2E_KEEP:-0}" != "1" ]; then
+    rm -rf "$E2E_TMP"
+  fi
 }
 trap cleanup EXIT
 
 setup_kind() {
   if ! command -v kind > /dev/null; then
     log "install kind"
-    curl -fsSL --retry 3 -o /tmp/opencode/bin/kind \
+    curl -fsSL --retry 3 -o "$E2E_TMP/bin/kind" \
       https://github.com/kubernetes-sigs/kind/releases/latest/download/kind-linux-amd64
-    chmod +x /tmp/opencode/bin/kind
+    chmod +x "$E2E_TMP/bin/kind"
   fi
   if [ "${E2E_REUSE:-0}" = "1" ] && kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
     log "reuse cluster $CLUSTER"
     return
   fi
   log "create kind cluster $CLUSTER"
-  cat > "/tmp/opencode/kind-$CLUSTER.yaml" << EOF
+  cat > "$E2E_TMP/kind-$CLUSTER.yaml" << EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -90,7 +108,7 @@ nodes:
   - hostPath: /dev/fuse
     containerPath: /dev/fuse
 EOF
-  kind create cluster --name "$CLUSTER" --config "/tmp/opencode/kind-$CLUSTER.yaml" --kubeconfig "$KUBECONFIG"
+  kind create cluster --name "$CLUSTER" --config "$E2E_TMP/kind-$CLUSTER.yaml" --kubeconfig "$KUBECONFIG"
   kubectl wait --for=condition=Ready nodes --all --timeout=120s
 }
 
@@ -117,7 +135,7 @@ preload_external_images() {
   local img archive
   for img in "${images[@]}"; do
     podman image exists "$img" || podman pull "$img"
-    archive="/tmp/opencode/csi-e2e-$(echo "$img" | tr '/:' '__').tar"
+    archive="$E2E_TMP/csi-e2e-$(echo "$img" | tr '/:' '__').tar"
     podman save --format docker-archive -o "$archive" "$img" > /dev/null
     kind_load_retry "$archive"
     rm -f "$archive"
@@ -129,7 +147,7 @@ build_and_load() {
   make podman-build
   log "load image into kind"
   # podman provider 下 kind load docker-image 的本地镜像检测不可靠，走 save + image-archive。
-  local archive="/tmp/opencode/csi-e2e-image-$CLUSTER.tar"
+  local archive="$E2E_TMP/csi-e2e-image-$CLUSTER.tar"
   podman save --format docker-archive -o "$archive" "$IMAGE" > /dev/null
   kind_load_retry "$archive"
   rm -f "$archive"
@@ -154,7 +172,7 @@ install_chart() {
   kubectl -n "$NAMESPACE" rollout status daemonset/drycc-storage-csi --timeout=180s
 }
 
-create_bucket_and_volume() {
+create_bucket() {
   log "create bucket $BUCKET"
   kubectl -n "$NAMESPACE" port-forward svc/drycc-storage 19000:9000 > /dev/null 2>&1 &
   PF_PID=$!
@@ -168,10 +186,15 @@ create_bucket_and_volume() {
   kill "$PF_PID" 2>/dev/null || true
   PF_PID=
 
-  log "create secret + PV + PVC + workload"
-  kubectl -n "$NAMESPACE" create secret generic csi-e2e-creds \
+}
+
+create_credentials_secret() {
+  kubectl -n "$NAMESPACE" create secret generic "$SECRET_NAME" \
     --from-literal=accessKeyID="$ACCESS_KEY" --from-literal=secretAccessKey="$SECRET_KEY" \
     --dry-run=client -o yaml | kubectl apply -f -
+}
+
+create_volume_resources() {
   cat << EOF | kubectl apply -f -
 apiVersion: v1
 kind: PersistentVolume
@@ -193,16 +216,16 @@ spec:
     driver: s3.csi.drycc.cc
     volumeHandle: $BUCKET
     nodeStageSecretRef:
-      name: csi-e2e-creds
+      name: $SECRET_NAME
       namespace: $NAMESPACE
     nodePublishSecretRef:
-      name: csi-e2e-creds
+      name: $SECRET_NAME
       namespace: $NAMESPACE
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: $PV_NAME
+  name: $PVC_NAME
   namespace: $NAMESPACE
 spec:
   accessModes: [ReadWriteMany]
@@ -212,8 +235,19 @@ spec:
     requests:
       storage: 1Gi
 EOF
+}
+
+create_workload() {
   workload_manifest | kubectl apply -f -
   kubectl -n "$NAMESPACE" wait --for=condition=Ready pod/$WORKLOAD --timeout=180s
+}
+
+create_bucket_and_volume() {
+  create_bucket
+  log "create secret + PV + PVC + workload"
+  create_credentials_secret
+  create_volume_resources
+  create_workload
 }
 
 workload_manifest() {
@@ -237,7 +271,7 @@ spec:
   volumes:
   - name: data
     persistentVolumeClaim:
-      claimName: $PV_NAME
+      claimName: $PVC_NAME
 EOF
 }
 
@@ -321,7 +355,7 @@ test_rolling_upgrade() {
       echo "$i $(date +%s)" > /data/heartbeat-$i.txt || exit 1
       sleep 1
     done
-  ' > "/tmp/opencode/e2e-writer-$BACKEND.log" 2>&1 &
+  ' > "$E2E_TMP/e2e-writer-$BACKEND.log" 2>&1 &
   local writer_pid=$!
   sleep 3
   log "rollout restart daemonset/drycc-storage-csi"
@@ -354,7 +388,7 @@ test_credentials_not_leaked() {
 test_unmount_cleanup() {
   log "unmount cleanup"
   kubectl -n "$NAMESPACE" delete pod "$WORKLOAD" --wait=true
-  kubectl -n "$NAMESPACE" delete pvc "$PV_NAME" --wait=true
+  kubectl -n "$NAMESPACE" delete pvc "$PVC_NAME" --wait=true
   kubectl delete pv "$PV_NAME" --wait=true
   # mount pod 应被回收
   for _ in $(seq 1 30); do
@@ -385,4 +419,7 @@ main() {
   log "ALL PASS (backend=$BACKEND)"
 }
 
-main "$@"
+# 允许被其他脚本 source 以复用函数；仅直接执行时才跑 main。
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  main "$@"
+fi
