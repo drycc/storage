@@ -13,6 +13,8 @@ RCLONE_CONFIG_DIR=$(mktemp -d /tmp/storage-test-rclone.XXXXXX)
 
 function start-storage {
   mkdir -p "${BASE_DIR}/data"
+  # 清理上次运行（尤其被中断的 CI）残留的同名容器，避免名字冲突。
+  podman rm -f test-storage test-storage-otelcol 2>/dev/null || true
   podman run --rm -d --name test-storage-otelcol --pull=never \
     "${STORAGE_IMAGE}" \
     otelcol --config=/etc/otelcol/otelcol.yaml
@@ -27,7 +29,7 @@ function start-storage {
 # shellcheck disable=SC2317
 function clean_before_exit {
   # delay before exiting, so stdout/stderr flushes through the logging system
-  podman kill test-storage test-storage-otelcol 2>/dev/null || true
+  podman rm -f test-storage test-storage-otelcol 2>/dev/null || true
   rm -rf "${BASE_DIR}/data"
   rm -rf "${RCLONE_CONFIG_DIR}"
 }
