@@ -57,7 +57,8 @@ task. Approved by the user on 2026-12-04 with two locked decisions:
 - T5 explicit values override the existing Secret; checksum annotation
   restarts pods on credential change; README rotation steps.
 - T6 `resources` belongs to the rustfs container; new `otelcolResources`
-  (default memory limit 256Mi, matching the collector's `memory_limiter`).
+  (default memory limit 512Mi, leaving 256Mi above the collector's
+  `memory_limiter` for non-heap runtime overhead).
 - T7 dns-check fails after a 10-minute total deadline instead of looping.
 - T8 strict mode and reliable cleanup in `_tests/test.sh`.
 

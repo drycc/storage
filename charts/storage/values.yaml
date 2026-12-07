@@ -12,11 +12,11 @@ resources: {}
   #   cpu: 100m
   #   memory: 30Mi
 
-# Resources for the otelcol sidecar only. The default memory limit matches
-# the collector's own memory_limiter (256Mi) in rootfs/etc/otelcol/otelcol.yaml.
+# Resources for the otelcol sidecar only. Keep the default container limit
+# 256Mi above the collector's 256Mi limit_mib for non-heap runtime overhead.
 otelcolResources:
   limits:
-    memory: 256Mi
+    memory: 512Mi
 
 # The following parameters are configured only when using an on-cluster object storage instance
 nodeAffinityPreset:

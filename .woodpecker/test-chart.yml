@@ -10,6 +10,7 @@ steps:
   - helm lint charts/storage
   - helm template drycc charts/storage --set accesskey=test-access --set secretkey=test-secret > /dev/null
   - helm template drycc charts/storage --set accesskey=test-access --set secretkey=test-secret --set nameOverride=custom > /dev/null
+  - bash _tests/otelcol-memory.sh
   when:
     event:
     - push

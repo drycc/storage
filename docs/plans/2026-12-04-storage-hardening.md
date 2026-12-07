@@ -203,15 +203,15 @@ git commit -m "fix(charts): let explicit credentials rotate the secret"
 
 **Interfaces:**
 - Consumes: existing `resources` semantics for the main container.
-- Produces: `otelcolResources` default `limits.memory: 256Mi`; main `resources` stays `{}`.
+- Produces: `otelcolResources` default `limits.memory: 512Mi`; main `resources` stays `{}`.
 
 - [ ] **Step 1: Write the failing test**
 
-`resources.sh` renders with `--set resources.limits.memory=1Gi` and asserts only the rustfs container gets `memory: 1Gi`; the otelcol container gets `memory: 256Mi` by default; rendering with `--set otelcolResources.limits.memory=512Mi` moves only the sidecar to 512Mi; default render leaves rustfs without a `resources:` block.
+`resources.sh` renders with `--set resources.limits.memory=1Gi` and asserts only the rustfs container gets `memory: 1Gi`; the otelcol container gets `memory: 512Mi` by default; rendering with `--set otelcolResources.limits.memory=640Mi` moves only the sidecar to 640Mi; default render leaves rustfs without a `resources:` block.
 
 - [ ] **Step 2: Run before editing** — Expected: FAIL (both containers share `resources`; no `otelcolResources`).
 
-- [ ] **Step 3: Implement** — new values key with comment referencing the collector `memory_limiter`; sidecar `with index .Values "otelcolResources"`.
+- [ ] **Step 3: Implement** — new values key with comment explaining the 256Mi headroom above the collector `memory_limiter`; sidecar `with index .Values "otelcolResources"`.
 
 - [ ] **Step 4: Run to verify** — Expected: PASS.
 
