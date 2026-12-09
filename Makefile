@@ -32,11 +32,11 @@ csi-go-check:
 
 podman-build:
 	# build the main image
-	podman build --build-arg CODENAME=${CODENAME} --build-arg CSI_VERSION=${VERSION} -t ${IMAGE} .
+	podman build --build-arg CODENAME=${CODENAME} --build-arg DEV_REGISTRY=${DEV_REGISTRY} --build-arg CSI_VERSION=${VERSION} -t ${IMAGE} .
 	podman tag ${IMAGE} ${MUTABLE_IMAGE}
 
 podman-buildx:
-	podman buildx build --build-arg CODENAME=${CODENAME} --build-arg CSI_VERSION=${VERSION} --platform ${PLATFORM} -t ${IMAGE} . --push
+	podman buildx build --build-arg CODENAME=${CODENAME} --build-arg DEV_REGISTRY=${DEV_REGISTRY} --build-arg CSI_VERSION=${VERSION} --platform ${PLATFORM} -t ${IMAGE} . --push
 
 deploy: podman-build podman-push
 

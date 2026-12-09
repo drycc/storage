@@ -1,8 +1,9 @@
 ARG CODENAME
+ARG DEV_REGISTRY
 
 # csi-driver 构建 stage（复用 drycc 统一的 go-dev 工具链）
 # go 由 install-stack 装在 /opt/drycc/go；build 阶段不经 init-stack entrypoint，需显式 PATH。
-FROM registry.drycc.cc/drycc/go-dev AS csi-builder
+FROM ${DEV_REGISTRY}/drycc/go-dev AS csi-builder
 ENV PATH="/opt/drycc/go/bin:${PATH}"
 ARG CSI_VERSION=dev
 WORKDIR /src/csi
@@ -13,7 +14,7 @@ RUN CGO_ENABLED=0 go build \
       -ldflags "-s -w -X github.com/drycc/storage/csi/driver.Version=${CSI_VERSION}" \
       -o /csi-driver ./cmd/driver
 
-FROM registry.drycc.cc/drycc/base:${CODENAME}
+FROM ${DEV_REGISTRY}/drycc/base:${CODENAME}
 
 ARG DRYCC_UID=1001 \
   DRYCC_GID=1001 \

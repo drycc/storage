@@ -14,8 +14,8 @@ case "$BACKEND" in
   *) echo "unknown BACKEND: $BACKEND" >&2; exit 2 ;;
 esac
 
-DEV_REGISTRY=${DEV_REGISTRY:-registry.drycc.cc}
-CODENAME=${CODENAME:-trixie}
+: "${DEV_REGISTRY:?DEV_REGISTRY must be set by Woodpecker; no default is allowed}"
+: "${CODENAME:?CODENAME must be set by Woodpecker; no default is allowed}"
 VERSION=${VERSION:-git-$(git rev-parse --short HEAD)}
 export DEV_REGISTRY CODENAME
 NAMESPACE=storage-e2e
@@ -144,7 +144,9 @@ preload_external_images() {
 
 build_and_load() {
   log "build image $IMAGE"
-  make podman-build
+  # DRYCC_REGISTRY is not injected outside publish steps; pass the build-source
+  # registry explicitly so the built tag always matches $IMAGE.
+  DRYCC_REGISTRY="$DEV_REGISTRY" make podman-build
   log "load image into kind"
   # podman provider 下 kind load docker-image 的本地镜像检测不可靠，走 save + image-archive。
   local archive="$E2E_TMP/csi-e2e-image-$CLUSTER.tar"
