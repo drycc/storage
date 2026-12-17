@@ -6,12 +6,13 @@ metadata:
   labels:
     heritage: drycc
 spec:
-  # 静态 PV：无 attach/detach，无动态供给。
+  # Static PVs: no attach/detach, no dynamic provisioning.
   attachRequired: false
   podInfoOnMount: false
   volumeLifecycleModes:
   - Persistent
   storageCapacity: false
-  # kubelet 把 fsGroup 经 volume_mount_group 传给 driver，由后端挂载参数实现属主映射。
+  # kubelet passes fsGroup to the driver via volume_mount_group; the backend
+  # mount arguments implement the ownership mapping.
   fsGroupPolicy: File
 {{- end }}

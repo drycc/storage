@@ -1,7 +1,10 @@
-// csi-driver 是 drycc storage 的 S3 CSI 组件入口，包含两个子命令：
+// csi-driver is the entrypoint of the drycc storage S3 CSI component, with
+// two subcommands:
 //
-//	driver  （默认）在节点上以 DaemonSet 运行，提供 CSI Identity/Node gRPC 服务；
-//	mounter          在 mount pod 内运行，把通用挂载参数翻译成后端参数并 exec FUSE 后端。
+//	driver  (default) runs on nodes as a DaemonSet, providing the CSI
+//	         Identity/Node gRPC services;
+//	mounter         runs inside mount pods, translating generic mount
+//	         arguments into backend arguments and exec'ing the FUSE backend.
 package main
 
 import (
@@ -27,7 +30,8 @@ const serviceAccountNamespacePath = "/var/run/secrets/kubernetes.io/serviceaccou
 func main() {
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "mounter" {
-		// mounter 成功时 exec 为后端进程，不会返回；返回即失败。
+		// On success the mounter execs into the backend process and never
+		// returns; returning means failure.
 		if err := runMounter(args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "mounter:", err)
 			os.Exit(1)
@@ -53,7 +57,7 @@ func runMounter(args []string) error {
 func runDriver(args []string) error {
 	fs := flag.NewFlagSet("driver", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	// klog 的 --v 等 flag 直接注册到本 fs，默认级别 2。
+	// Register klog's --v and other flags directly on this fs; default level 2.
 	klog.InitFlags(fs)
 
 	var (
@@ -108,7 +112,9 @@ func runDriver(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	defer klog.Flush()
-	// 启动时回收孤儿 mount pod（节点重启后卷目录已被 kubelet 清理的情况）。失败不阻塞服务。
+	// Reclaim orphan mount pods at startup (the case where kubelet already
+	// cleaned up the volume directories after a node reboot). Failures do not
+	// block serving.
 	mgr := d.MountPodManager()
 	pluginRoot := filepath.Join(*kubeletPluginsDir, "kubernetes.io/csi", *driverName)
 	if err := mgr.CleanupOrphans(ctx, pluginRoot); err != nil {

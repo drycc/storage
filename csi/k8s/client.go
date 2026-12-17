@@ -1,4 +1,5 @@
-// Package k8s 负责 driver 与 Kubernetes API 的交互（mount pod 生命周期）。
+// Package k8s handles the interaction between the driver and the Kubernetes
+// API (mount pod lifecycle).
 package k8s
 
 import (
@@ -8,7 +9,8 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-// NewClientset 创建 in-cluster clientset。driver 只在集群内运行。
+// NewClientset creates an in-cluster clientset. The driver only runs inside
+// the cluster.
 func NewClientset() (kubernetes.Interface, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {

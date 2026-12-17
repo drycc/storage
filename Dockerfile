@@ -1,8 +1,9 @@
 ARG CODENAME
 ARG DEV_REGISTRY
 
-# csi-driver 构建 stage（复用 drycc 统一的 go-dev 工具链）
-# go 由 install-stack 装在 /opt/drycc/go；build 阶段不经 init-stack entrypoint，需显式 PATH。
+# csi-driver build stage (reuses the drycc unified go-dev toolchain)
+# go is installed at /opt/drycc/go by install-stack; the build stage does not
+# go through the init-stack entrypoint, so PATH must be set explicitly.
 FROM ${DEV_REGISTRY}/drycc/go-dev AS csi-builder
 ENV PATH="/opt/drycc/go/bin:${PATH}"
 ARG CSI_VERSION=dev

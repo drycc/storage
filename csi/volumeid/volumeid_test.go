@@ -32,17 +32,17 @@ func TestBucketFromVolumeID(t *testing.T) {
 
 func TestNodeLabelValue(t *testing.T) {
 	if got := NodeLabelValue("node-1"); got != "node-1" {
-		t.Errorf("短节点名应原样保留，实际 %q", got)
+		t.Errorf("a short node name should be kept as-is, got %q", got)
 	}
 	long := strings.Repeat("a", 100)
 	got := NodeLabelValue(long)
 	if len(got) > 63 {
-		t.Errorf("长节点名的标签值超限: %d", len(got))
+		t.Errorf("label value for a long node name exceeds the limit: %d", len(got))
 	}
 	if got != NodeLabelValue(long) {
-		t.Error("同一名称应得到同一哈希")
+		t.Error("the same name should yield the same hash")
 	}
 	if got == NodeLabelValue(strings.Repeat("b", 100)) {
-		t.Error("不同名称应得到不同哈希")
+		t.Error("different names should yield different hashes")
 	}
 }

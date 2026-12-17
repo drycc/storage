@@ -13,7 +13,8 @@ RCLONE_CONFIG_DIR=$(mktemp -d /tmp/storage-test-rclone.XXXXXX)
 
 function start-storage {
   mkdir -p "${BASE_DIR}/data"
-  # 清理上次运行（尤其被中断的 CI）残留的同名容器，避免名字冲突。
+  # Clean up same-named containers left over from the previous run
+  # (especially interrupted CI runs) to avoid name conflicts.
   podman rm -f test-storage test-storage-otelcol 2>/dev/null || true
   podman run --rm -d --name test-storage-otelcol --pull=never \
     "${STORAGE_IMAGE}" \

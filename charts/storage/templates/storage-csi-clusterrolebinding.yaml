@@ -10,7 +10,7 @@ roleRef:
   kind: ClusterRole
   name: drycc-storage-csi
 subjects:
-# 复用 storage 既有 ServiceAccount
+# Reuse the storage ServiceAccount that already exists
 - kind: ServiceAccount
   name: drycc-storage
   namespace: {{ .Release.Namespace }}

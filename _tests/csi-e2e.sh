@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# kind 上的 CSI 全链路 E2E：读写、工作负载重建、driver 滚动升级不中断、卸载清理、凭证不泄漏。
-# 用法：BACKEND=mountpoint|geesefs bash _tests/csi-e2e.sh
-# 开关：E2E_REUSE=1（复用固定名集群，仅开发）、E2E_KEEP=1（失败现场保留集群）。
+# Full-chain CSI E2E on kind: read/write, workload recreation, non-disruptive
+# driver rolling upgrade, unmount cleanup, no credential leaks.
+# Usage: BACKEND=mountpoint|geesefs bash _tests/csi-e2e.sh
+# Switches: E2E_REUSE=1 (reuse a fixed-name cluster, dev only), E2E_KEEP=1
+# (keep the cluster on failure for debugging).
 set -Eeuo pipefail
 
-# 每次运行使用独立的临时目录，退出时清理（E2E_KEEP=1 时保留供调试）。
+# Each run uses its own temp directory, cleaned up on exit (kept for
+# debugging when E2E_KEEP=1).
 E2E_TMP=${E2E_TMP:-$(mktemp -d /tmp/drycc-csi-e2e.XXXXXX)}
 mkdir -p "$E2E_TMP/bin"
 
@@ -21,7 +24,8 @@ export DEV_REGISTRY CODENAME
 NAMESPACE=storage-e2e
 BUCKET=e2e-bucket-$BACKEND
 PV_NAME=${PV_NAME:-csi-e2e-$BACKEND}
-# PVC 名与凭证 Secret 名可覆盖（联调脚本用 controller 的命名）
+# PVC name and credentials Secret name can be overridden (integration
+# scripts use the controller's naming)
 PVC_NAME=${PVC_NAME:-$PV_NAME}
 SECRET_NAME=${SECRET_NAME:-csi-e2e-creds}
 WORKLOAD=csi-e2e-workload
@@ -34,12 +38,14 @@ else
   CLUSTER=drycc-csi-e2e-${E2E_SUFFIX:-$$-$(date +%s)}
 fi
 
-# 镜像 tag 按集群隔离：并发 E2E 不会在 podman 本地存储里互相覆盖同一 tag。
+# Image tags are isolated per cluster: concurrent E2E runs do not clobber
+# the same tag in podman's local storage.
 VERSION="$VERSION-$CLUSTER"
 export VERSION
 IMAGE=$DEV_REGISTRY/drycc/storage:$VERSION
 
-# 复用模式必须用该集群固定的 kubeconfig 路径；一次性集群用 mktemp。
+# Reuse mode must use the cluster's fixed kubeconfig path; one-shot clusters
+# use mktemp.
 mkdir -p "$HOME/.cache/drycc-csi-e2e"
 if [ -z "${KUBECONFIG:-}" ]; then
   if [ "${E2E_REUSE:-0}" = "1" ]; then
@@ -112,20 +118,22 @@ EOF
   kubectl wait --for=condition=Ready nodes --all --timeout=120s
 }
 
-# kind load 偶发容器存储竞态（docker-archive modifying existing images），做有限重试。
+# kind load occasionally hits a container-storage race (docker-archive
+# modifying existing images); retry a limited number of times.
 kind_load_retry() {
   local archive=$1 attempt
   for attempt in 1 2 3; do
     if kind load image-archive "$archive" --name "$CLUSTER"; then
       return 0
     fi
-    log "kind load 失败，重试 $attempt/3"
+    log "kind load failed, retrying $attempt/3"
     sleep 3
   done
   return 1
 }
 
-# kind 节点无外网时，外部依赖镜像由宿主拉取后装载。
+# When kind nodes have no outbound network, external dependency images are
+# pulled on the host and loaded in.
 preload_external_images() {
   local images=(
     "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0"
@@ -148,7 +156,8 @@ build_and_load() {
   # registry explicitly so the built tag always matches $IMAGE.
   DRYCC_REGISTRY="$DEV_REGISTRY" make podman-build
   log "load image into kind"
-  # podman provider 下 kind load docker-image 的本地镜像检测不可靠，走 save + image-archive。
+  # Under the podman provider, kind load docker-image's local image detection
+  # is unreliable; use save + image-archive instead.
   local archive="$E2E_TMP/csi-e2e-image-$CLUSTER.tar"
   podman save --format docker-archive -o "$archive" "$IMAGE" > /dev/null
   kind_load_retry "$archive"
@@ -169,7 +178,9 @@ install_chart() {
     --set csi.enabled=true \
     --wait --timeout 300s
   kubectl -n "$NAMESPACE" rollout status statefulset/drycc-storage --timeout=180s
-  # 同 tag 重载镜像后必须强制滚动，否则 IfNotPresent 下 driver 仍跑旧代码。
+  # After reloading the image under the same tag, a forced rollout is
+  # required; otherwise the driver keeps running old code under
+  # IfNotPresent.
   kubectl -n "$NAMESPACE" rollout restart daemonset/drycc-storage-csi
   kubectl -n "$NAMESPACE" rollout status daemonset/drycc-storage-csi --timeout=180s
 }
@@ -279,7 +290,7 @@ EOF
 
 test_read_write() {
   log "read/write assertions"
-  # shellcheck disable=SC2016 # 单引号内的 $ 由远端 sh 求值
+  # shellcheck disable=SC2016 # $ inside single quotes is evaluated by the remote sh
   kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c '
     set -e
     mkdir -p /data/dir
@@ -292,27 +303,29 @@ test_read_write() {
   ' || fail "read/write"
   local group
   group=$(kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- stat -c %g /data/dir/file.txt)
-  [ "$group" = "1001" ] || fail "fsGroup 映射：期望 gid 1001，实际 $group"
+  [ "$group" = "1001" ] || fail "fsGroup mapping: want gid 1001, got $group"
 }
 
-# mountpoint 在通用 S3 桶上不支持 rename（仅 S3 directory bucket）；geesefs 支持。
-# 这是有意的后端语义差异，不是缺陷——E2E 按后端分别固定该行为。
+# mountpoint does not support rename on general-purpose S3 buckets (only S3
+# directory buckets); geesefs does.
+# This is an intentional backend semantic difference, not a defect — the E2E
+# pins this behavior per backend.
 test_rename_semantics() {
   log "rename semantics ($BACKEND)"
   kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c 'echo rename-me > /data/dir/rename-src.txt'
   if [ "$BACKEND" = "geesefs" ]; then
-    # shellcheck disable=SC2016 # 远端 sh 求值
+    # shellcheck disable=SC2016 # evaluated by the remote sh
     kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c '
       set -e
       mv /data/dir/rename-src.txt /data/dir/renamed.txt
       [ "$(cat /data/dir/renamed.txt)" = "rename-me" ]
-    ' || fail "geesefs rename 应可用"
+    ' || fail "geesefs rename should work"
   else
     if kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- mv /data/dir/rename-src.txt /data/dir/renamed.txt 2>/dev/null; then
-      fail "mountpoint 在通用桶上应拒绝 rename"
+      fail "mountpoint should reject rename on general-purpose buckets"
     fi
-    # shellcheck disable=SC2016 # 远端 sh 求值
-    kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c '[ "$(cat /data/dir/rename-src.txt)" = "rename-me" ]' || fail "rename 失败后源文件应完好"
+    # shellcheck disable=SC2016 # evaluated by the remote sh
+    kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c '[ "$(cat /data/dir/rename-src.txt)" = "rename-me" ]' || fail "the source file should be intact after a failed rename"
   fi
 }
 
@@ -322,34 +335,37 @@ test_workload_restart() {
   workload_manifest | kubectl apply -f -
   kubectl -n "$NAMESPACE" wait --for=condition=Ready pod/$WORKLOAD --timeout=180s
   kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c 'cat /data/dir/file.txt | grep -q hello-csi' \
-    || fail "workload restart 后数据丢失"
+    || fail "data lost after workload restart"
 }
 
-# mount pod 死亡（驱逐/崩溃）：该卷 I/O 报错（文档化边界）；负载重建后 driver 自愈重挂。
+# Mount pod death (eviction/crash): I/O on the volume errors out (documented
+# limitation); the driver self-heals and remounts once the workload is
+# recreated.
 test_mount_failure_recovery() {
   log "mount failure recovery"
   local mpod
   mpod=$(kubectl -n "$NAMESPACE" get pods -l app=drycc-storage-csi-mount -o jsonpath='{.items[0].metadata.name}')
   kubectl -n "$NAMESPACE" delete pod "$mpod" --wait=true
   if kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- ls /data > /dev/null 2>&1; then
-    fail "mount pod 删除后 I/O 应报错（死挂载）"
+    fail "I/O should error after mount pod deletion (dead mount)"
   fi
   kubectl -n "$NAMESPACE" delete pod "$WORKLOAD" --wait=true
   workload_manifest | kubectl apply -f -
   kubectl -n "$NAMESPACE" wait --for=condition=Ready pod/$WORKLOAD --timeout=240s
-  # shellcheck disable=SC2016 # 远端 sh 求值
+  # shellcheck disable=SC2016 # evaluated by the remote sh
   kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c '
     set -e
     cat /data/dir/file.txt | grep -q hello-csi
     echo "recovered" > /data/dir/recovery.txt
     [ "$(cat /data/dir/recovery.txt)" = "recovered" ]
-  ' || fail "mount pod 死亡后的自愈重挂失败"
+  ' || fail "self-healed remount after mount pod death failed"
 }
 
 test_rolling_upgrade() {
   log "rolling upgrade: writer in background"
-  # 后台持续写心跳；FUSE 挂载中断会使写入失败、进程退出非零。
-  # shellcheck disable=SC2016 # 单引号内的 $ 由远端 sh 求值
+  # Write heartbeats continuously in the background; a FUSE mount interruption
+  # makes writes fail and the process exit non-zero.
+  # shellcheck disable=SC2016 # $ inside single quotes is evaluated by the remote sh
   kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c '
     i=0
     while [ $i -lt 120 ]; do
@@ -364,26 +380,26 @@ test_rolling_upgrade() {
   kubectl -n "$NAMESPACE" rollout restart daemonset/drycc-storage-csi
   kubectl -n "$NAMESPACE" rollout status daemonset/drycc-storage-csi --timeout=180s
   if ! wait "$writer_pid"; then
-    fail "滚动升级期间写入进程失败（挂载中断）"
+    fail "the writer process failed during the rolling upgrade (mount interruption)"
   fi
   local lines
   lines=$(kubectl -n "$NAMESPACE" exec "$WORKLOAD" -- sh -c 'ls /data/heartbeat-*.txt | wc -l')
   log "heartbeat lines after upgrade: $lines"
-  [ "$lines" -ge 100 ] || fail "心跳行数异常: $lines"
+  [ "$lines" -ge 100 ] || fail "abnormal heartbeat line count: $lines"
 }
 
 test_credentials_not_leaked() {
   log "credential leak assertions"
   if kubectl -n "$NAMESPACE" logs -l app=drycc-storage-csi -c csi-driver 2>/dev/null | grep -F "$SECRET_KEY"; then
-    fail "driver 日志包含 secret"
+    fail "driver logs contain the secret"
   fi
   local mpod
   mpod=$(kubectl -n "$NAMESPACE" get pods -l app=drycc-storage-csi-mount -o jsonpath='{.items[0].metadata.name}')
   if kubectl -n "$NAMESPACE" get pod "$mpod" -o jsonpath='{.spec.containers[0].command}' | grep -F "$SECRET_KEY"; then
-    fail "mount pod command 包含 secret"
+    fail "mount pod command contains the secret"
   fi
   if kubectl get pv "$PV_NAME" -o yaml | grep -F "$SECRET_KEY"; then
-    fail "PV spec 包含 secret"
+    fail "PV spec contains the secret"
   fi
 }
 
@@ -392,16 +408,16 @@ test_unmount_cleanup() {
   kubectl -n "$NAMESPACE" delete pod "$WORKLOAD" --wait=true
   kubectl -n "$NAMESPACE" delete pvc "$PVC_NAME" --wait=true
   kubectl delete pv "$PV_NAME" --wait=true
-  # mount pod 应被回收
+  # The mount pod should be reclaimed
   for _ in $(seq 1 30); do
     local count
     count=$(kubectl -n "$NAMESPACE" get pods -l app=drycc-storage-csi-mount --no-headers 2>/dev/null | wc -l)
     [ "$count" = "0" ] && break
     sleep 2
   done
-  [ "$count" = "0" ] || fail "mount pod 未清理（剩 $count 个）"
+  [ "$count" = "0" ] || fail "mount pods not cleaned up ($count left)"
   if podman exec "$CLUSTER-control-plane" sh -c "findmnt | grep -F '$BUCKET'"; then
-    fail "节点上仍有残留挂载"
+    fail "residual mounts still present on the node"
   fi
 }
 
@@ -421,7 +437,8 @@ main() {
   log "ALL PASS (backend=$BACKEND)"
 }
 
-# 允许被其他脚本 source 以复用函数；仅直接执行时才跑 main。
+# May be sourced by other scripts to reuse the functions; run main only when
+# executed directly.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   main "$@"
 fi

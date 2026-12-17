@@ -124,7 +124,7 @@ func TestNodeStageVolumeMountTimeout(t *testing.T) {
 		t.Errorf("code = %v, want DeadlineExceeded (err=%v)", status.Code(err), err)
 	}
 	if pods.deleteCalls != 1 {
-		t.Errorf("超时后应删除 mount pod，deleteCalls = %d", pods.deleteCalls)
+		t.Errorf("mount pod should be deleted after timeout, deleteCalls = %d", pods.deleteCalls)
 	}
 }
 
@@ -148,7 +148,7 @@ func TestNodeStageVolumeConcurrentSameVolume(t *testing.T) {
 		}
 	}
 	if pods.ensureCalls != 1 {
-		t.Errorf("并发 stage 同卷 Ensure 应只执行一次，实际 %d", pods.ensureCalls)
+		t.Errorf("concurrent stage of the same volume should call Ensure only once, got %d", pods.ensureCalls)
 	}
 }
 
@@ -173,14 +173,14 @@ func TestNodeUnstageVolume(t *testing.T) {
 		t.Errorf("deleteCalls = %d, want 1", pods.deleteCalls)
 	}
 	if unmounted {
-		t.Error("干净卸载不应触发强制 lazy unmount")
+		t.Error("a clean unmount should not trigger a forced lazy unmount")
 	}
 }
 
 func TestNodeUnstageVolumeResidualMount(t *testing.T) {
 	pods := &fakeMountPods{}
 	n := newTestNodeServer(pods)
-	n.isMountpoint = func(string) (bool, error) { return true, nil } // 卸载后仍残留
+	n.isMountpoint = func(string) (bool, error) { return true, nil } // still mounted after unmount
 	n.unstageTimeout = 100 * time.Millisecond
 	unmounted := false
 	n.unmount = func(string) error { unmounted = true; return nil }
@@ -190,7 +190,7 @@ func TestNodeUnstageVolumeResidualMount(t *testing.T) {
 		t.Fatalf("NodeUnstageVolume: %v", err)
 	}
 	if !unmounted {
-		t.Error("残留挂载应触发 lazy unmount")
+		t.Error("a residual mount should trigger lazy unmount")
 	}
 }
 
@@ -205,13 +205,13 @@ func TestNodeGetCapabilities(t *testing.T) {
 		got[c.GetRpc().Type] = true
 	}
 	if !got[csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME] {
-		t.Error("缺少 STAGE_UNSTAGE_VOLUME")
+		t.Error("missing STAGE_UNSTAGE_VOLUME")
 	}
 	if !got[csi.NodeServiceCapability_RPC_GET_VOLUME_STATS] {
-		t.Error("缺少 GET_VOLUME_STATS")
+		t.Error("missing GET_VOLUME_STATS")
 	}
 	if !got[csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP] {
-		t.Error("缺少 VOLUME_MOUNT_GROUP（kubelet 仅在该能力声明后才传 fsGroup）")
+		t.Error("missing VOLUME_MOUNT_GROUP (kubelet only passes fsGroup once this capability is declared)")
 	}
 }
 
@@ -225,7 +225,7 @@ func TestNodeGetInfo(t *testing.T) {
 		t.Errorf("nodeId = %q, want node-1", resp.NodeId)
 	}
 	if resp.MaxVolumesPerNode != 0 {
-		t.Errorf("maxVolumesPerNode = %d, want 0（不限制）", resp.MaxVolumesPerNode)
+		t.Errorf("maxVolumesPerNode = %d, want 0 (unlimited)", resp.MaxVolumesPerNode)
 	}
 }
 
@@ -245,7 +245,7 @@ func publishRequest(volumeID, stagingPath, targetPath string, readonly bool) *cs
 	}
 }
 
-// publishFixture 构造一个挂载状态可编程的 NodeServer。
+// publishFixture builds a NodeServer with a programmable mount state.
 type publishFixture struct {
 	mounted    map[string]bool
 	bindSrc    string
@@ -298,7 +298,7 @@ func TestNodePublishVolumeBind(t *testing.T) {
 		t.Errorf("bindOpts = %v, want [bind]", f.bindOpts)
 	}
 	if pods.ensureCalls != 0 || pods.deleteCalls != 0 {
-		t.Errorf("健康 staging 不应触发重挂: ensure=%d delete=%d", pods.ensureCalls, pods.deleteCalls)
+		t.Errorf("healthy staging should not trigger remount: ensure=%d delete=%d", pods.ensureCalls, pods.deleteCalls)
 	}
 }
 
@@ -315,7 +315,7 @@ func TestNodePublishVolumeReadonly(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("readonly 应加 ro 选项: %v", f.bindOpts)
+		t.Errorf("readonly should add the ro option: %v", f.bindOpts)
 	}
 }
 
@@ -323,20 +323,20 @@ func TestNodePublishVolumeDeadStagingSelfHeal(t *testing.T) {
 	base := t.TempDir()
 	staging := base + "/staging"
 	n, pods, f := newPublishFixture(staging)
-	f.statfsErr = unix.ENOTCONN // FUSE 连接已死：findmnt 仍显示挂载但 IO 报错
-	// 新 mount pod 起来后 staging 恢复挂载。
+	f.statfsErr = unix.ENOTCONN // FUSE connection dead: findmnt still reports it as mounted but IO errors
+	// Staging becomes mounted again once the new mount pod is up.
 	pods.onEnsure = func(string) { f.mounted[staging] = true }
 	if _, err := n.NodePublishVolume(context.Background(), publishRequest("b", staging, base+"/target", false)); err != nil {
 		t.Fatalf("NodePublishVolume: %v", err)
 	}
 	if pods.deleteCalls != 1 {
-		t.Errorf("死挂载应删除旧 mount pod，deleteCalls = %d", pods.deleteCalls)
+		t.Errorf("a dead mount should delete the old mount pod, deleteCalls = %d", pods.deleteCalls)
 	}
 	if pods.ensureCalls != 1 {
-		t.Errorf("应重走 stage 流程，ensureCalls = %d", pods.ensureCalls)
+		t.Errorf("the stage flow should be re-run, ensureCalls = %d", pods.ensureCalls)
 	}
 	if f.bindCalls != 1 {
-		t.Errorf("自愈后应完成 bind，bindCalls = %d", f.bindCalls)
+		t.Errorf("the bind should complete after self-healing, bindCalls = %d", f.bindCalls)
 	}
 }
 
@@ -345,12 +345,12 @@ func TestNodePublishVolumeIdempotent(t *testing.T) {
 	staging := base + "/staging"
 	target := base + "/target"
 	n, _, f := newPublishFixture(staging)
-	f.mounted[target] = true // target 已挂载
+	f.mounted[target] = true // target already mounted
 	if _, err := n.NodePublishVolume(context.Background(), publishRequest("b", staging, target, false)); err != nil {
 		t.Fatalf("NodePublishVolume: %v", err)
 	}
 	if f.bindCalls != 0 {
-		t.Errorf("已挂载的 target 应幂等返回，bindCalls = %d", f.bindCalls)
+		t.Errorf("an already-mounted target should return idempotently, bindCalls = %d", f.bindCalls)
 	}
 }
 
@@ -369,7 +369,7 @@ func TestNodeUnpublishVolume(t *testing.T) {
 		t.Errorf("normalCall = %d, want 1", f.normalCall)
 	}
 	if f.lazyCalls != 0 {
-		t.Errorf("正常卸载不应 lazy，lazyCalls = %d", f.lazyCalls)
+		t.Errorf("a normal unmount should not go lazy, lazyCalls = %d", f.lazyCalls)
 	}
 }
 
@@ -379,7 +379,7 @@ func TestNodeUnpublishVolumeIdempotent(t *testing.T) {
 	if _, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
 		VolumeId: "b", TargetPath: base + "/not-mounted",
 	}); err != nil {
-		t.Fatalf("未挂载的 target 应幂等成功: %v", err)
+		t.Fatalf("an unmounted target should succeed idempotently: %v", err)
 	}
 	if f.normalCall != 0 {
 		t.Errorf("normalCall = %d, want 0", f.normalCall)
@@ -399,7 +399,7 @@ func TestNodeUnpublishVolumeForceFallback(t *testing.T) {
 		t.Fatalf("NodeUnpublishVolume: %v", err)
 	}
 	if f.lazyCalls != 1 {
-		t.Errorf("普通卸载失败应 lazy detach，lazyCalls = %d", f.lazyCalls)
+		t.Errorf("a failed normal unmount should lazy detach, lazyCalls = %d", f.lazyCalls)
 	}
 }
 
@@ -430,14 +430,14 @@ func TestNodeGetVolumeStatsNotMounted(t *testing.T) {
 		VolumeId: "b", VolumePath: t.TempDir(),
 	})
 	if err == nil {
-		t.Fatal("未挂载路径不应返回宿主文件系统的统计数据")
+		t.Fatal("an unmounted path must not report host filesystem stats")
 	}
 }
 
 func TestNodeGetVolumeStatsInvalidPath(t *testing.T) {
 	n := NewNodeServer(&Config{NodeID: "node-1"})
 	if _, err := n.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{VolumeId: "b"}); status.Code(err) != codes.InvalidArgument {
-		t.Errorf("缺 volumePath 应为 InvalidArgument，实际 %v", err)
+		t.Errorf("missing volumePath should be InvalidArgument, got %v", err)
 	}
 }
 
@@ -461,13 +461,13 @@ func TestStageCleansDeadMount(t *testing.T) {
 	_, err := n.NodeStageVolume(context.Background(), stageRequest("b",
 		map[string]string{"accessKeyID": "AK", "secretAccessKey": "SK"}, staging))
 	if err != nil {
-		t.Fatalf("NodeStageVolume 应自愈死挂载: %v", err)
+		t.Fatalf("NodeStageVolume should self-heal a dead mount: %v", err)
 	}
 	if lazyCalls != 1 {
-		t.Errorf("死挂载应被 lazy unmount，lazyCalls = %d", lazyCalls)
+		t.Errorf("the dead mount should be lazy unmounted, lazyCalls = %d", lazyCalls)
 	}
 	if pods.deleteCalls != 1 {
-		t.Errorf("应删除旧 mount pod 再重建，deleteCalls = %d", pods.deleteCalls)
+		t.Errorf("the old mount pod should be deleted before rebuilding, deleteCalls = %d", pods.deleteCalls)
 	}
 	if pods.ensureCalls != 1 {
 		t.Errorf("ensureCalls = %d, want 1", pods.ensureCalls)
@@ -495,7 +495,7 @@ func TestCleanupDeadMounts(t *testing.T) {
 		t.Fatalf("CleanupDeadMounts: %v", err)
 	}
 	if len(cleaned) != 1 || !strings.Contains(cleaned[0], "vol-dead") {
-		t.Errorf("只应清理死挂载，实际 %v", cleaned)
+		t.Errorf("only dead mounts should be cleaned, got %v", cleaned)
 	}
 }
 
@@ -506,7 +506,7 @@ func TestStageFastPathRequiresHealthyMount(t *testing.T) {
 	lazyCalls := 0
 	pods := &fakeMountPods{}
 	n := newTestNodeServer(pods)
-	n.staged.Store("b", staging) // 之前 stage 过
+	n.staged.Store("b", staging) // staged previously
 	n.isMountpoint = func(string) (bool, error) { return mounted, nil }
 	n.statfs = func(string) (*unix.Statfs_t, error) {
 		if dead {
@@ -522,7 +522,7 @@ func TestStageFastPathRequiresHealthyMount(t *testing.T) {
 		t.Fatalf("NodeStageVolume: %v", err)
 	}
 	if lazyCalls != 1 || pods.deleteCalls != 1 || pods.ensureCalls != 1 {
-		t.Errorf("已 stage 的死挂载必须清理重建，不能提前返回成功: lazy=%d delete=%d ensure=%d",
+		t.Errorf("a staged dead mount must be cleaned up and rebuilt, not return success early: lazy=%d delete=%d ensure=%d",
 			lazyCalls, pods.deleteCalls, pods.ensureCalls)
 	}
 }
@@ -531,18 +531,18 @@ func TestCleanDeadMountProbeError(t *testing.T) {
 	n := newTestNodeServer(&fakeMountPods{})
 	lazyCalls := 0
 	n.unmount = func(string) error { lazyCalls++; return nil }
-	// isMountpoint 本身返回 ENOTCONN：同样属于死挂载，必须清理
+	// isMountpoint itself returns ENOTCONN: also a dead mount, must be cleaned up
 	n.isMountpoint = func(string) (bool, error) { return false, unix.ENOTCONN }
 	if _, err := n.cleanDeadMount("/x"); err != nil {
 		t.Fatalf("cleanDeadMount: %v", err)
 	}
 	if lazyCalls != 1 {
-		t.Errorf("ENOTCONN 探测错误应视为死挂载并卸载，lazyCalls = %d", lazyCalls)
+		t.Errorf("an ENOTCONN probe error should be treated as a dead mount and unmounted, lazyCalls = %d", lazyCalls)
 	}
-	// 无关错误应原样失败，不得静默清理
+	// Unrelated errors must fail as-is, never silently cleaned up
 	n.isMountpoint = func(string) (bool, error) { return false, unix.EPERM }
 	if _, err := n.cleanDeadMount("/x"); err == nil {
-		t.Error("无关探测错误应返回 error")
+		t.Error("an unrelated probe error should return an error")
 	}
 }
 
@@ -554,7 +554,7 @@ func TestNodePublishVolumeDeadTarget(t *testing.T) {
 	f.mounted[target] = true
 	n.statfs = func(p string) (*unix.Statfs_t, error) {
 		if p == target {
-			return nil, unix.ENOTCONN // target 是死 bind
+			return nil, unix.ENOTCONN // target is a dead bind
 		}
 		return &unix.Statfs_t{}, nil
 	}
@@ -562,10 +562,10 @@ func TestNodePublishVolumeDeadTarget(t *testing.T) {
 		t.Fatalf("NodePublishVolume: %v", err)
 	}
 	if f.lazyCalls != 1 {
-		t.Errorf("死 target 应先 lazy detach，lazyCalls = %d", f.lazyCalls)
+		t.Errorf("a dead target should be lazy detached first, lazyCalls = %d", f.lazyCalls)
 	}
 	if f.bindCalls != 1 {
-		t.Errorf("清理后应重新 bind，bindCalls = %d", f.bindCalls)
+		t.Errorf("after cleanup it should bind again, bindCalls = %d", f.bindCalls)
 	}
 }
 
@@ -587,7 +587,7 @@ func TestNodeUnpublishVolumeDeadTarget(t *testing.T) {
 		t.Fatalf("NodeUnpublishVolume: %v", err)
 	}
 	if f.normalCall != 0 || f.lazyCalls != 1 {
-		t.Errorf("死挂载应直接 lazy detach: normal=%d lazy=%d", f.normalCall, f.lazyCalls)
+		t.Errorf("a dead mount should go straight to lazy detach: normal=%d lazy=%d", f.normalCall, f.lazyCalls)
 	}
 }
 
@@ -599,10 +599,10 @@ func TestNodeUnpublishVolumeProbeError(t *testing.T) {
 		VolumeId: "b", TargetPath: base + "/target",
 	})
 	if status.Code(err) != codes.Internal {
-		t.Errorf("无关探测错误应 Internal，实际 %v", err)
+		t.Errorf("an unrelated probe error should be Internal, got %v", err)
 	}
 	if f.normalCall != 0 || f.lazyCalls != 0 {
-		t.Errorf("探测失败不应触发卸载: normal=%d lazy=%d", f.normalCall, f.lazyCalls)
+		t.Errorf("a failed probe should not trigger unmount: normal=%d lazy=%d", f.normalCall, f.lazyCalls)
 	}
 }
 
@@ -616,7 +616,7 @@ func TestNodeUnpublishVolumeBoundedUnmount(t *testing.T) {
 	defer close(block)
 	n.unmountTarget = func(string) error {
 		f.normalCall++
-		<-block // 模拟 umount 卡死
+		<-block // simulate a stuck umount
 		return nil
 	}
 	n.unmountTimeout = 50 * time.Millisecond
@@ -626,7 +626,7 @@ func TestNodeUnpublishVolumeBoundedUnmount(t *testing.T) {
 		t.Fatalf("NodeUnpublishVolume: %v", err)
 	}
 	if f.normalCall != 1 || f.lazyCalls != 1 {
-		t.Errorf("卡死的普通卸载应在超时后 lazy detach: normal=%d lazy=%d", f.normalCall, f.lazyCalls)
+		t.Errorf("a stuck normal unmount should lazy detach after timeout: normal=%d lazy=%d", f.normalCall, f.lazyCalls)
 	}
 }
 
@@ -634,15 +634,16 @@ func TestPublishRecoveryFailsFastWithoutSecrets(t *testing.T) {
 	base := t.TempDir()
 	staging := base + "/staging"
 	n, pods, f := newPublishFixture(staging)
-	f.statfsErr = unix.ENOTCONN // staging 死挂载
+	f.statfsErr = unix.ENOTCONN // staging has a dead mount
 	req := publishRequest("b", staging, base+"/target", false)
-	req.Secrets = nil // PV 未配置 nodePublishSecretRef 时，publish 拿不到凭证
+	req.Secrets = nil // without nodePublishSecretRef on the PV, publish gets no credentials
 	_, err := n.NodePublishVolume(context.Background(), req)
 	if status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("缺凭证应 InvalidArgument，实际 %v", err)
+		t.Fatalf("missing credentials should be InvalidArgument, got %v", err)
 	}
-	// 必须先失败，不能删掉 mount pod / 卸载后才发现无法重挂。
+	// It must fail first, not discover it cannot remount after deleting the
+	// mount pod / unmounting.
 	if pods.deleteCalls != 0 || f.lazyCalls != 0 {
-		t.Errorf("凭证校验必须先于任何破坏性动作: delete=%d lazy=%d", pods.deleteCalls, f.lazyCalls)
+		t.Errorf("credential validation must precede any destructive action: delete=%d lazy=%d", pods.deleteCalls, f.lazyCalls)
 	}
 }

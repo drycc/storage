@@ -8,7 +8,8 @@ metadata:
   annotations:
     component.drycc.cc/version: {{ .Values.imageTag }}
 spec:
-  # FUSE 进程运行在独立的 mount pod 中，driver 滚动升级不影响既有挂载。
+  # The FUSE process runs in a separate mount pod, so a rolling driver
+  # upgrade does not affect existing mounts.
   updateStrategy:
     type: RollingUpdate
   selector:
@@ -19,7 +20,7 @@ spec:
       labels:
         app: drycc-storage-csi
     spec:
-      # 复用 storage 既有 ServiceAccount
+      # Reuse the storage ServiceAccount that already exists
       serviceAccount: drycc-storage
       containers:
       - name: csi-driver
@@ -56,7 +57,8 @@ spec:
         volumeMounts:
         - name: socket-dir
           mountPath: /csi
-        # staging/target 的挂载与卸载必须双向传播到宿主。
+        # Mounts and unmounts of staging/target must propagate to the host in
+        # both directions.
         - name: plugins-dir
           mountPath: {{ .Values.csi.kubelet.pluginsDir }}
           mountPropagation: Bidirectional

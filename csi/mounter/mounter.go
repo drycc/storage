@@ -1,5 +1,7 @@
-// Package mounter 实现 mount pod 侧的后端参数解析、翻译与 exec（csi-driver mounter），
-// 以及 driver 侧的 mount pod 命令组装。凭证只经环境变量传递，绝不进入 argv。
+// Package mounter implements backend argument parsing, translation, and exec
+// on the mount pod side (the csi-driver mounter subcommand),
+// plus the mount pod command assembly on the driver side. Credentials are
+// passed only via environment variables and never enter argv.
 package mounter
 
 import (
@@ -8,13 +10,14 @@ import (
 	"syscall"
 )
 
-// Backend 是 FUSE 后端实现。后端在一次挂载生命周期内固定，切换需要卸载重挂。
+// Backend is a FUSE backend implementation. The backend is fixed for the
+// lifetime of one mount; switching requires unmounting and remounting.
 type Backend string
 
 const (
-	// BackendMountpoint 使用 AWS Mountpoint for S3（默认）。
+	// BackendMountpoint uses AWS Mountpoint for S3 (default).
 	BackendMountpoint Backend = "mountpoint"
-	// BackendGeesefs 使用 GeeseFS。
+	// BackendGeesefs uses GeeseFS.
 	BackendGeesefs Backend = "geesefs"
 )
 
@@ -23,7 +26,8 @@ const (
 	geesefsBinary    = "/opt/drycc/geesefs/bin/geesefs"
 )
 
-// Options 是 driver 与 mounter 之间的通用挂载参数。
+// Options is the set of generic mount arguments shared between the driver
+// and the mounter.
 type Options struct {
 	Backend  Backend
 	Bucket   string
@@ -35,11 +39,13 @@ type Options struct {
 	GID      string
 	FileMode string
 	DirMode  string
-	// Extra 按原顺序保存未识别参数，透传给后端（由后端自行校验）。
+	// Extra keeps unrecognized arguments in their original order and passes
+	// them through to the backend (which validates them itself).
 	Extra []string
 }
 
-// knownFlags 是 mounter 自己解析的通用参数；其余参数进入 Extra 透传。
+// knownFlags are the generic arguments parsed by the mounter itself; all
+// other arguments go into Extra and are passed through.
 var knownFlags = map[string]bool{
 	"bucket": true, "target": true, "backend": true,
 	"endpoint": true, "endpoint-url": true,
@@ -47,7 +53,8 @@ var knownFlags = map[string]bool{
 	"region": true, "prefix": true,
 }
 
-// Parse 解析通用挂载参数，支持 --flag=value 与 --flag value 两种形式。
+// Parse parses the generic mount arguments, supporting both --flag=value and
+// --flag value forms.
 func Parse(args []string) (*Options, error) {
 	o := &Options{Backend: BackendMountpoint}
 	for i := 0; i < len(args); i++ {
@@ -63,7 +70,8 @@ func Parse(args []string) (*Options, error) {
 		key := strings.TrimLeft(name, "-")
 		if !knownFlags[key] {
 			o.Extra = append(o.Extra, arg)
-			// 未知 flag 若后随非 dash 词元，视为其值一并透传。
+			// An unknown flag followed by a non-dash token: treat that token as
+			// its value and pass both through together.
 			if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				o.Extra = append(o.Extra, args[i+1])
 				i++
@@ -113,15 +121,17 @@ func Parse(args []string) (*Options, error) {
 	return o, nil
 }
 
-// BackendArgv 把通用参数翻译成后端二进制与 argv（纯函数）。
-// argv[0] 为后端二进制路径，可直接用于 exec。
+// BackendArgv translates the generic arguments into the backend binary and
+// argv (pure function).
+// argv[0] is the backend binary path and can be used for exec directly.
 func (o *Options) BackendArgv() (string, []string, error) {
 	switch o.Backend {
 	case BackendMountpoint:
 		return o.mountpointArgv()
 	case BackendGeesefs:
 		return o.geesefsArgv()
-	// case BackendRclone: // 预留：rclone 后端在此扩展（需要独立的 VFS 语义评估）。
+	// case BackendRclone: // reserved: the rclone backend would be added here
+	// (requires its own VFS semantics evaluation).
 	default:
 		return "", nil, fmt.Errorf("unsupported backend %q", o.Backend)
 	}
@@ -133,15 +143,18 @@ func (o *Options) mountpointArgv() (string, []string, error) {
 	argv = appendFlag(argv, "--region", o.Region)
 	argv = appendFlag(argv, "--prefix", o.Prefix)
 	argv = appendOwnershipFlags(argv, o)
-	// 默认允许其他用户访问（工作负载可能是任意 uid）；用户显式给出时不重复。
+	// Allow other users by default (the workload may be any uid); skip when
+	// the user already supplied it.
 	if !containsArg(o.Extra, "--allow-other") {
 		argv = append(argv, "--allow-other")
 	}
-	// mount-s3 默认 daemonize；mount pod 的 PID 1 必须是后端本体。
+	// mount-s3 daemonizes by default; PID 1 of the mount pod must be the
+	// backend itself.
 	if !hasForeground(o.Extra) {
 		argv = append(argv, "--foreground")
 	}
-	// 默认允许覆盖已存在对象（S3 PUT 为原子替换，与 geesefs 行为一致）。
+	// Allow overwriting existing objects by default (S3 PUT is an atomic
+	// replacement, matching geesefs behavior).
 	if !containsArg(o.Extra, "--allow-overwrite") {
 		argv = append(argv, "--allow-overwrite")
 	}
@@ -154,7 +167,8 @@ func (o *Options) geesefsArgv() (string, []string, error) {
 	if o.Prefix != "" {
 		bucket += ":" + o.Prefix
 	}
-	// geesefs（urfave/cli）要求 flag 在位置参数之前：先全部 flag，最后才是 bucket/target。
+	// geesefs (urfave/cli) requires flags before positional arguments: all
+	// flags first, then bucket/target last.
 	argv := []string{geesefsBinary}
 	argv = appendFlag(argv, "--endpoint", o.Endpoint)
 	argv = appendFlag(argv, "--region", o.Region)
@@ -163,10 +177,11 @@ func (o *Options) geesefsArgv() (string, []string, error) {
 	for _, extra := range o.Extra {
 		switch extra {
 		case "--force-path-style":
-			// geesefs 默认即 path-style，消费掉即可；与 subdomain 冲突见下方校验。
+			// geesefs uses path-style by default, so just consume it; see the
+			// conflict validation below for subdomain.
 			forcePathStyle = true
 		case "--allow-delete":
-			// geesefs 原生支持删除，消费掉。
+			// geesefs supports deletion natively; consume it.
 		default:
 			if extra == "--subdomain" {
 				subdomain = true
@@ -180,7 +195,8 @@ func (o *Options) geesefsArgv() (string, []string, error) {
 	if !containsArg(o.Extra, "allow_other") {
 		argv = append(argv, "-o", "allow_other")
 	}
-	// geesefs 默认后台运行；mount pod 的 PID 1 必须是后端本体。
+	// geesefs runs in the background by default; PID 1 of the mount pod must
+	// be the backend itself.
 	if !hasForeground(o.Extra) {
 		argv = append(argv, "-f")
 	}
@@ -188,7 +204,8 @@ func (o *Options) geesefsArgv() (string, []string, error) {
 	return geesefsBinary, argv, nil
 }
 
-// hasForeground 判断 Extra 是否已含前台运行参数（两后端均为 -f/--foreground）。
+// hasForeground reports whether Extra already contains a run-in-foreground
+// argument (both backends use -f/--foreground).
 func hasForeground(extra []string) bool {
 	for _, arg := range extra {
 		if arg == "-f" || arg == "--foreground" {
@@ -198,7 +215,8 @@ func hasForeground(extra []string) bool {
 	return false
 }
 
-// containsArg 判断 Extra 中是否已有某参数（精确匹配或 key=value 前缀）。
+// containsArg reports whether Extra already contains an argument (exact match
+// or key=value prefix).
 func containsArg(extra []string, name string) bool {
 	for _, arg := range extra {
 		if arg == name || strings.HasPrefix(arg, name+"=") {
@@ -208,7 +226,8 @@ func containsArg(extra []string, name string) bool {
 	return false
 }
 
-// appendOwnershipFlags 追加两后端语义一致的属主/权限参数。
+// appendOwnershipFlags appends ownership/permission arguments that share the
+// same semantics across both backends.
 func appendOwnershipFlags(argv []string, o *Options) []string {
 	argv = appendFlag(argv, "--uid", o.UID)
 	argv = appendFlag(argv, "--gid", o.GID)
@@ -224,9 +243,10 @@ func appendFlag(argv []string, name, value string) []string {
 	return append(argv, name, value)
 }
 
-// Run 构造后端环境并 exec 后端二进制。
-// execFn 为 nil 时使用 syscall.Exec——PID 1 直接替换为后端进程，
-// 容器停止时的 SIGTERM 由后端原生处理（优雅卸载）。
+// Run builds the backend environment and execs the backend binary.
+// When execFn is nil, syscall.Exec is used — PID 1 is replaced by the backend
+// process directly, and SIGTERM on container stop is handled natively by the
+// backend (graceful unmount).
 func Run(opts *Options, environ []string, execFn func(argv0 string, argv, env []string) error) error {
 	accessKey, ok := lookupEnv(environ, "ACCESS_KEY_ID")
 	if !ok || accessKey == "" {

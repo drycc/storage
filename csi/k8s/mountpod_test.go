@@ -75,24 +75,24 @@ func TestEnsureCreatesPod(t *testing.T) {
 		t.Errorf("restartPolicy = %v, want OnFailure", pod.Spec.RestartPolicy)
 	}
 	if pod.Spec.NodeName != "node-1" {
-		t.Errorf("nodeName = %q, want node-1 (mount pod 必须落在本节点)", pod.Spec.NodeName)
+		t.Errorf("nodeName = %q, want node-1 (the mount pod must land on this node)", pod.Spec.NodeName)
 	}
 	c := pod.Spec.Containers[0]
 	if c.Image != "registry.example/drycc/storage:test" {
 		t.Errorf("image = %q", c.Image)
 	}
 	if c.ImagePullPolicy != corev1.PullAlways {
-		t.Errorf("mount pod 必须继承 driver 的 imagePullPolicy，实际 %q", c.ImagePullPolicy)
+		t.Errorf("mount pod must inherit the driver's imagePullPolicy, got %q", c.ImagePullPolicy)
 	}
 	if len(c.Command) < 2 || c.Command[0] != "/usr/bin/csi-driver" || c.Command[1] != "mounter" {
 		t.Errorf("command = %v", c.Command)
 	}
 	sc := c.SecurityContext
 	if sc == nil || sc.Privileged == nil || !*sc.Privileged {
-		t.Error("mount pod 必须 privileged")
+		t.Error("mount pod must be privileged")
 	}
 	if sc.RunAsUser == nil || *sc.RunAsUser != 0 {
-		t.Error("mount pod 必须以 root 运行（覆盖镜像 USER 1001）")
+		t.Error("mount pod must run as root (overriding the image's USER 1001)")
 	}
 	if len(c.VolumeMounts) != 1 || c.VolumeMounts[0].MountPropagation == nil ||
 		*c.VolumeMounts[0].MountPropagation != corev1.MountPropagationBidirectional {
@@ -113,7 +113,7 @@ func TestEnsureIdempotentWhenRunning(t *testing.T) {
 	}
 	pod, _ := m.client.CoreV1().Pods("kube-system").Get(context.Background(), existing.Name, metav1.GetOptions{})
 	if pod.Spec.Containers[0].Command[0] != "original" {
-		t.Errorf("running pod 被改写: %v", pod.Spec.Containers[0].Command)
+		t.Errorf("the running pod was rewritten: %v", pod.Spec.Containers[0].Command)
 	}
 }
 
@@ -125,10 +125,10 @@ func TestEnsureRecreatesFailedPod(t *testing.T) {
 	}
 	pod, _ := m.client.CoreV1().Pods("kube-system").Get(context.Background(), existing.Name, metav1.GetOptions{})
 	if pod.Spec.Containers[0].Command[0] != "new" {
-		t.Errorf("failed pod 未被重建: %v", pod.Spec.Containers[0].Command)
+		t.Errorf("the failed pod was not recreated: %v", pod.Spec.Containers[0].Command)
 	}
 	if pod.Status.Phase == corev1.PodFailed {
-		t.Error("重建后的 pod 不应保留 Failed 状态")
+		t.Error("the recreated pod should not keep the Failed status")
 	}
 }
 
@@ -140,14 +140,14 @@ func TestDelete(t *testing.T) {
 	}
 	_, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), existing.Name, metav1.GetOptions{})
 	if !apierrors.IsNotFound(err) {
-		t.Errorf("pod 未被删除: %v", err)
+		t.Errorf("the pod was not deleted: %v", err)
 	}
 }
 
 func TestDeleteIdempotent(t *testing.T) {
 	m := newTestManager()
 	if err := m.Delete(context.Background(), "no-such-volume"); err != nil {
-		t.Fatalf("Delete 对不存在的卷应幂等: %v", err)
+		t.Fatalf("Delete must be idempotent for a nonexistent volume: %v", err)
 	}
 }
 
@@ -159,7 +159,7 @@ func TestCleanupOrphans(t *testing.T) {
 	m := newTestManager(keep, orphan, otherNode, partial)
 	existingDir := t.TempDir()
 	m.statFn = func(path string) (os.FileInfo, error) {
-		// 只有 keep 的完整 staging 挂载路径存在；orphan 的 globalmount 已消失。
+		// Only keep's full staging mount path exists; orphan's globalmount is gone.
 		if path == keep.Spec.Volumes[0].HostPath.Path+"/globalmount" {
 			return os.Stat(existingDir)
 		}
@@ -169,16 +169,16 @@ func TestCleanupOrphans(t *testing.T) {
 		t.Fatalf("CleanupOrphans: %v", err)
 	}
 	if _, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), keep.Name, metav1.GetOptions{}); err != nil {
-		t.Errorf("staging 存在的 pod 应保留: %v", err)
+		t.Errorf("the pod with an existing staging directory should be kept: %v", err)
 	}
 	if _, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), orphan.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Errorf("孤儿 pod 应被回收: %v", err)
+		t.Errorf("the orphan pod should be reclaimed: %v", err)
 	}
 	if _, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), otherNode.Name, metav1.GetOptions{}); err != nil {
-		t.Errorf("其他节点的 pod 不应被回收: %v", err)
+		t.Errorf("pods on other nodes should not be reclaimed: %v", err)
 	}
 	if _, err := m.client.CoreV1().Pods("kube-system").Get(context.Background(), partial.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Errorf("父目录在但 globalmount 消失的 pod 也算孤儿，应回收: %v", err)
+		t.Errorf("a pod whose parent directory exists but whose globalmount is gone also counts as an orphan and should be reclaimed: %v", err)
 	}
 }
 
@@ -193,9 +193,9 @@ func TestEnsureLongNodeName(t *testing.T) {
 		t.Fatalf("get pod: %v", err)
 	}
 	if len(pod.Labels["storage.drycc.cc/node"]) > 63 {
-		t.Errorf("节点标签值超过 63 字符: %q", pod.Labels["storage.drycc.cc/node"])
+		t.Errorf("node label value exceeds 63 characters: %q", pod.Labels["storage.drycc.cc/node"])
 	}
 	if pod.Spec.NodeName != m.nodeID {
-		t.Errorf("spec.nodeName 必须保留完整节点名")
+		t.Errorf("spec.nodeName must keep the full node name")
 	}
 }

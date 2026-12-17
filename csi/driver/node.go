@@ -28,44 +28,47 @@ const (
 	defaultUnmountTimeout = 30 * time.Second
 )
 
-// mountState 描述路径的挂载状态。分类集中在此，避免各处对 ENOTCONN 的误判。
+// mountState describes the mount state of a path. The classification is
+// centralized here to avoid misjudging ENOTCONN everywhere.
 type mountState int
 
 const (
-	mountAbsent  mountState = iota // 未挂载（含路径不存在）
-	mountHealthy                   // 挂载且 FUSE 连接健康
-	mountDead                      // 挂载但连接已死（需 lazy detach）
+	mountAbsent  mountState = iota // not mounted (including nonexistent path)
+	mountHealthy                   // mounted and the FUSE connection is healthy
+	mountDead                      // mounted but the connection is dead (needs lazy detach)
 )
 
-// MountPods 是 mount pod 管理器的小接口（*k8s.MountPodManager 实现），便于注入 fake。
+// MountPods is the narrow interface of the mount pod manager (implemented by
+// *k8s.MountPodManager) that allows injecting fakes.
 type MountPods interface {
 	Ensure(ctx context.Context, volumeID string, command []string, env []corev1.EnvVar, stagingParent string) error
 	Delete(ctx context.Context, volumeID string) error
 }
 
-// NodeServer 实现 CSI Node service。
-// stage 由 mount pod 在宿主 staging 路径上完成 FUSE 挂载；driver 只负责编排与 bind mount。
+// NodeServer implements the CSI Node service.
+// stage is performed by a mount pod doing the FUSE mount on the host staging
+// path; the driver only orchestrates and does the bind mount.
 type NodeServer struct {
 	csi.UnimplementedNodeServer
 	nodeID    string
 	mountPods MountPods
 
-	// 以下为测试注入点。
+	// The following are test injection points.
 	isMountpoint   func(path string) (bool, error)
 	statfs         func(path string) (*unix.Statfs_t, error)
 	bindMount      func(source, target string, options []string) error
-	unmountTarget  func(path string) error // 普通卸载
-	unmount        func(path string) error // lazy detach（兜底）
+	unmountTarget  func(path string) error // normal unmount
+	unmount        func(path string) error // lazy detach (last resort)
 	stageTimeout   time.Duration
 	unstageTimeout time.Duration
 	unmountTimeout time.Duration
 	pollInterval   time.Duration
 
-	locks  sync.Map // volumeID → *sync.Mutex，串行化同卷的 stage/unstage
-	staged sync.Map // volumeID → stagingPath，已成功 stage 的卷（幂等）
+	locks  sync.Map // volumeID → *sync.Mutex, serializes stage/unstage of the same volume
+	staged sync.Map // volumeID → stagingPath, volumes that were staged successfully (idempotent)
 }
 
-// NewNodeServer 创建 Node service。
+// NewNodeServer creates the Node service.
 func NewNodeServer(cfg *Config) *NodeServer {
 	m := mountutils.New("")
 	return &NodeServer{
@@ -91,7 +94,8 @@ func NewNodeServer(cfg *Config) *NodeServer {
 	}
 }
 
-// NodeStageVolume 创建 mount pod 并等待 staging 路径成为挂载点。
+// NodeStageVolume creates the mount pod and waits for the staging path to
+// become a mountpoint.
 func (n *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	if req.GetVolumeId() == "" || req.GetStagingTargetPath() == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume id and staging target path are required")
@@ -102,7 +106,8 @@ func (n *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	return n.stage(ctx, req)
 }
 
-// stage 是 NodeStageVolume 与 publish 自愈共用的实现，调用方须已持有该卷的锁。
+// stage is the implementation shared by NodeStageVolume and the publish
+// self-healing path; the caller must already hold the lock for this volume.
 func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	volumeID := req.GetVolumeId()
 	stagingPath := req.GetStagingTargetPath()
@@ -116,17 +121,21 @@ func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest)
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	// 幂等：本 driver 已 stage 且挂载健康（含 FUSE 连接存活）时直接返回，不重复触碰 mount pod。
+	// Idempotent: when this driver has already staged the volume and the mount
+	// is healthy (FUSE connection alive), return directly without touching the
+	// mount pod again.
 	if _, staged := n.staged.Load(volumeID); staged {
 		if n.stagingHealthy(stagingPath) == nil {
 			return &csi.NodeStageVolumeResponse{}, nil
 		}
 	}
-	// 清理此前 mount pod 死亡留下的死 FUSE 挂载；否则 kubelet 的 MountDevice mkdir 会直接失败。
+	// Clean up any dead FUSE mount left behind by a previous mount pod death;
+	// otherwise kubelet's MountDevice mkdir fails outright.
 	if cleaned, err := n.cleanDeadMount(stagingPath); err != nil {
 		return nil, status.Errorf(codes.Internal, "clean dead staging mount: %v", err)
 	} else if cleaned {
-		// 死挂载说明旧 mount pod 的后端进程已死，删旧 pod 以便 Ensure 重建。
+		// A dead mount means the previous mount pod's backend process is dead;
+		// delete the old pod so Ensure can recreate it.
 		if err := n.mountPods.Delete(ctx, volumeID); err != nil {
 			return nil, status.Errorf(codes.Internal, "delete stale mount pod: %v", err)
 		}
@@ -138,8 +147,10 @@ func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest)
 		return nil, status.Errorf(codes.Internal, "ensure mount pod: %v", err)
 	}
 	if err := n.waitMounted(ctx, stagingPath, n.stageTimeout); err != nil {
-		// 超时：回收 mount pod，避免 Failed 残留阻塞 kubelet 重试。
-		// 用 WithoutCancel：此时 RPC ctx 可能已被 kubelet 取消，清理动作必须仍然生效。
+		// Timeout: reclaim the mount pod so a leftover Failed pod does not
+		// block kubelet retries.
+		// Use WithoutCancel: the RPC ctx may already be cancelled by kubelet
+		// at this point, but the cleanup must still take effect.
 		if delErr := n.mountPods.Delete(context.WithoutCancel(ctx), volumeID); delErr != nil {
 			klog.Warningf("cleanup mount pod for volume %s after stage timeout: %v", volumeID, delErr)
 		}
@@ -150,7 +161,8 @@ func (n *NodeServer) stage(ctx context.Context, req *csi.NodeStageVolumeRequest)
 	return &csi.NodeStageVolumeResponse{}, nil
 }
 
-// NodeUnstageVolume 删除 mount pod（其 mount namespace 销毁即解除挂载），并清理残留。
+// NodeUnstageVolume deletes the mount pod (destroying its mount namespace
+// unmounts it) and cleans up leftovers.
 func (n *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 	volumeID := req.GetVolumeId()
 	stagingPath := req.GetStagingTargetPath()
@@ -165,7 +177,8 @@ func (n *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 		return nil, status.Errorf(codes.Internal, "delete mount pod: %v", err)
 	}
 	if state, _ := n.mountState(stagingPath); state == mountDead {
-		// 死挂载不会自愈，直接 lazy detach，无需等超时。
+		// A dead mount never heals itself; lazy detach directly, no need to
+		// wait for a timeout.
 		if err := n.unmount(stagingPath); err != nil {
 			return nil, status.Errorf(codes.Internal, "lazy unmount dead staging %s: %v", stagingPath, err)
 		}
@@ -179,8 +192,9 @@ func (n *NodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstage
 	return &csi.NodeUnstageVolumeResponse{}, nil
 }
 
-// NodePublishVolume 把 staging 挂载 bind 到 workload 的 target 路径。
-// staging 掉挂或 FUSE 连接死亡（statfs ENOTCONN）时先自愈：重建 mount pod 重挂后再 bind。
+// NodePublishVolume bind mounts the staging mount to the workload's target path.
+// If staging went away or the FUSE connection died (statfs ENOTCONN), it first
+// self-heals: rebuilds the mount pod, remounts, then binds.
 func (n *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	volumeID := req.GetVolumeId()
 	stagingPath := req.GetStagingTargetPath()
@@ -198,17 +212,20 @@ func (n *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	}
 	switch targetState {
 	case mountHealthy:
-		return &csi.NodePublishVolumeResponse{}, nil // 幂等
+		return &csi.NodePublishVolumeResponse{}, nil // idempotent
 	case mountDead:
-		// 死 bind（mount pod 曾死亡）：先卸载再重挂。
+		// Dead bind (the mount pod died at some point): unmount first, then
+		// remount.
 		if err := n.unmount(targetPath); err != nil {
 			return nil, status.Errorf(codes.Internal, "unmount dead target %s: %v", targetPath, err)
 		}
 	}
 	if err := n.stagingHealthy(stagingPath); err != nil {
 		klog.Warningf("staging %s unhealthy (%v), restaging volume %s", stagingPath, err, volumeID)
-		// 直接走 stage：其内部先校验凭证（MountCommand），再清理死挂载并重建 mount pod。
-		// 注意 secrets 来自 nodePublishSecretRef——PV 必须同时配置 nodeStageSecretRef 与 nodePublishSecretRef。
+		// Go straight to stage: it first validates credentials (MountCommand)
+		// internally, then cleans up dead mounts and rebuilds the mount pod.
+		// Note secrets come from nodePublishSecretRef — the PV must configure
+		// both nodeStageSecretRef and nodePublishSecretRef.
 		if _, err := n.stage(ctx, &csi.NodeStageVolumeRequest{
 			VolumeId:          volumeID,
 			StagingTargetPath: stagingPath,
@@ -231,7 +248,8 @@ func (n *NodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublish
 	return &csi.NodePublishVolumeResponse{}, nil
 }
 
-// NodeUnpublishVolume 卸载 target 路径（普通卸载失败时 lazy detach 兜底，幂等）。
+// NodeUnpublishVolume unmounts the target path (falling back to lazy detach
+// when a normal unmount fails; idempotent).
 func (n *NodeServer) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
 	targetPath := req.GetTargetPath()
 	if req.GetVolumeId() == "" || targetPath == "" {
@@ -248,7 +266,7 @@ func (n *NodeServer) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpubli
 		return &csi.NodeUnpublishVolumeResponse{}, nil
 	}
 	if state == mountDead {
-		// 死挂载普通卸载必然失败，直接 lazy detach。
+		// A normal unmount of a dead mount always fails; lazy detach directly.
 		if err := n.unmount(targetPath); err != nil {
 			return nil, status.Errorf(codes.Internal, "lazy unmount dead target %s: %v", targetPath, err)
 		}
@@ -263,8 +281,9 @@ func (n *NodeServer) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpubli
 	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
 
-// unmountWithTimeout 限时普通卸载；超时返回错误，由调用方决定是否 lazy detach。
-// 卡死的 umount 不会无限持有卷锁。
+// unmountWithTimeout performs a normal unmount with a time limit; on timeout
+// it returns an error and the caller decides whether to lazy detach.
+// A stuck umount cannot hold the volume lock forever.
 func (n *NodeServer) unmountWithTimeout(path string) error {
 	done := make(chan error, 1)
 	go func() { done <- n.unmountTarget(path) }()
@@ -287,9 +306,11 @@ func (n *NodeServer) stagingHealthy(stagingPath string) error {
 	return nil
 }
 
-// mountState 统一挂载状态分类：
-// 仅路径不存在/未挂载为 absent；ENOTCONN（mount-utils IsCorruptedMnt）为 dead；
-// 其余错误原样返回（调用方不得把未知错误当作"未挂载"或"成功"）。
+// mountState classifies mount states uniformly:
+// only a nonexistent path / not mounted counts as absent; ENOTCONN
+// (mount-utils IsCorruptedMnt) counts as dead;
+// any other error is returned as-is (callers must not treat unknown errors
+// as "not mounted" or as "success").
 func (n *NodeServer) mountState(path string) (mountState, error) {
 	mounted, err := n.isMountpoint(path)
 	if err != nil {
@@ -304,7 +325,8 @@ func (n *NodeServer) mountState(path string) (mountState, error) {
 	if !mounted {
 		return mountAbsent, nil
 	}
-	// findmnt 显示挂载不代表健康：FUSE 连接死亡时 statfs 返回 ENOTCONN。
+	// findmnt reporting a mount does not mean it is healthy: when the FUSE
+	// connection is dead, statfs returns ENOTCONN.
 	if _, err := n.statfs(path); err != nil {
 		if isDeadMountErr(err) {
 			return mountDead, nil
@@ -314,18 +336,20 @@ func (n *NodeServer) mountState(path string) (mountState, error) {
 	return mountHealthy, nil
 }
 
-// isDeadMountErr 识别死 FUSE 挂载错误（ENOTCONN 及其包装形式）。
+// isDeadMountErr recognizes dead FUSE mount errors (ENOTCONN and its wrapped forms).
 func isDeadMountErr(err error) bool {
 	return mountutils.IsCorruptedMnt(err) || errors.Is(err, unix.ENOTCONN)
 }
 
-// NodeGetVolumeStats 通过 statfs 汇报容量。
-// 注意：mountpoint/geesefs 汇报的是合成值，不代表真实配额；此处如实透传。
+// NodeGetVolumeStats reports capacity via statfs.
+// Note: mountpoint/geesefs report synthetic values that do not reflect the
+// real quota; they are passed through as-is here.
 func (n *NodeServer) NodeGetVolumeStats(_ context.Context, req *csi.NodeGetVolumeStatsRequest) (*csi.NodeGetVolumeStatsResponse, error) {
 	if req.GetVolumeId() == "" || req.GetVolumePath() == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume id and volume path are required")
 	}
-	// 只在健康挂载上报数：未挂载/死挂载路径会报出宿主文件系统的假数据。
+	// Only report stats on a healthy mount: an unmounted / dead mount path
+	// would report bogus data from the host filesystem.
 	state, err := n.mountState(req.GetVolumePath())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "probe volume path: %v", err)
@@ -350,7 +374,7 @@ func (n *NodeServer) NodeGetVolumeStats(_ context.Context, req *csi.NodeGetVolum
 	}, nil
 }
 
-// NodeGetCapabilities 声明 node 侧能力。
+// NodeGetCapabilities declares node-side capabilities.
 func (n *NodeServer) NodeGetCapabilities(_ context.Context, _ *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
 	capability := func(t csi.NodeServiceCapability_RPC_Type) *csi.NodeServiceCapability {
 		return &csi.NodeServiceCapability{
@@ -361,19 +385,21 @@ func (n *NodeServer) NodeGetCapabilities(_ context.Context, _ *csi.NodeGetCapabi
 		Capabilities: []*csi.NodeServiceCapability{
 			capability(csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME),
 			capability(csi.NodeServiceCapability_RPC_GET_VOLUME_STATS),
-			// kubelet 仅在声明该能力后才把 fsGroup 作为 volume_mount_group 传入。
+			// kubelet only passes fsGroup as volume_mount_group once this
+			// capability is declared.
 			capability(csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP),
 		},
 	}, nil
 }
 
-// NodeGetInfo 返回节点标识；无拓扑限制。
+// NodeGetInfo returns the node identity; no topology constraints.
 func (n *NodeServer) NodeGetInfo(_ context.Context, _ *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	return &csi.NodeGetInfoResponse{NodeId: n.nodeID}, nil
 }
 
-// cleanDeadMount 清理 path 上的死 FUSE 挂载（mount pod 死亡后宿主上的残留）。
-// 健康挂载不动；返回是否执行了卸载。
+// cleanDeadMount cleans up a dead FUSE mount at path (leftovers on the host
+// after a mount pod dies).
+// Healthy mounts are left alone; returns whether an unmount was performed.
 func (n *NodeServer) cleanDeadMount(path string) (bool, error) {
 	state, err := n.mountState(path)
 	if err != nil {
@@ -389,8 +415,9 @@ func (n *NodeServer) cleanDeadMount(path string) (bool, error) {
 	return true, nil
 }
 
-// CleanupDeadMounts 清扫 pluginRoot 下所有卷的死 FUSE 挂载（driver 启动时调用）。
-// 健康挂载（driver 升级后存活的存量卷）不受影响。
+// CleanupDeadMounts sweeps dead FUSE mounts of all volumes under pluginRoot
+// (called at driver startup).
+// Healthy mounts (existing volumes that survived a driver upgrade) are unaffected.
 func (n *NodeServer) CleanupDeadMounts(pluginRoot string) error {
 	entries, err := os.ReadDir(pluginRoot)
 	if err != nil {
@@ -420,7 +447,7 @@ func (n *NodeServer) waitMounted(ctx context.Context, path string, timeout time.
 	return wait.PollUntilContextTimeout(ctx, n.pollInterval, timeout, true, func(_ context.Context) (bool, error) {
 		mounted, err := n.isMountpoint(path)
 		if err != nil {
-			return false, nil // 目录刚创建时可能尚未就绪，继续等待
+			return false, nil // the directory may not be ready right after creation; keep waiting
 		}
 		return mounted, nil
 	})
@@ -430,7 +457,7 @@ func (n *NodeServer) waitUnmounted(ctx context.Context, path string, timeout tim
 	return wait.PollUntilContextTimeout(ctx, n.pollInterval, timeout, true, func(_ context.Context) (bool, error) {
 		state, err := n.mountState(path)
 		if err != nil {
-			return false, nil // 探测异常时继续等，超时后由调用方 lazy unmount 兜底
+			return false, nil // keep waiting on probe errors; the caller falls back to lazy unmount after timeout
 		}
 		return state == mountAbsent, nil
 	})

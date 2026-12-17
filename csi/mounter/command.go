@@ -7,16 +7,22 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// DriverBinary 是镜像内 csi-driver 的路径；mount pod 以其 mounter 子命令为入口。
+// DriverBinary is the path of csi-driver inside the image; mount pods use its
+// mounter subcommand as the entrypoint.
 const DriverBinary = "/usr/bin/csi-driver"
 
-// MountCommand 组装 mount pod 的 command 与 env。
-// command 形如 /usr/bin/csi-driver mounter --bucket B --target T <mountOptions> [--gid fsGroup]；
-// 凭证只进 env（ACCESS_KEY_ID/SECRET_ACCESS_KEY），永不出现在 command 中。
+// MountCommand assembles the mount pod's command and env.
+// The command looks like
+// /usr/bin/csi-driver mounter --bucket B --target T <mountOptions> [--gid fsGroup];
+// credentials go into env only (ACCESS_KEY_ID/SECRET_ACCESS_KEY) and never
+// appear in the command.
 //
-// mountFlags 来自 PV.mountOptions（dashless 条目，"k v" 与 "k=v" 与 "k" 三种形态）。
-// mountGroup 非空时追加 --gid（kubelet 在 CSIDriver fsGroupPolicy=File 下注入的 fsGroup）。
-// secrets 支持标准键 accessKeyID/secretAccessKey，回退 chart storage-creds 的 accesskey/secretkey。
+// mountFlags come from PV.mountOptions (dashless entries, in all three forms:
+// "k v", "k=v", and "k").
+// When mountGroup is non-empty, --gid is appended (the fsGroup injected by
+// kubelet under CSIDriver fsGroupPolicy=File).
+// secrets supports the standard keys accessKeyID/secretAccessKey, falling back
+// to chart storage-creds' accesskey/secretkey.
 func MountCommand(bucket, targetPath string, mountFlags []string, mountGroup string, secrets map[string]string) (command []string, env []corev1.EnvVar, err error) {
 	accessKey := firstNonEmpty(secrets["accessKeyID"], secrets["accesskey"])
 	secretKey := firstNonEmpty(secrets["secretAccessKey"], secrets["secretkey"])

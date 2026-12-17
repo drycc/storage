@@ -110,7 +110,8 @@ func TestBackendArgvMountpoint(t *testing.T) {
 }
 
 func TestBackendArgvNoDuplicateAllowOther(t *testing.T) {
-	// Extra 已含 allow-other 时不得重复（mount-s3 对重复 flag 报错）。
+	// Extra already containing allow-other must not be duplicated (mount-s3
+	// errors on repeated flags).
 	o := &Options{Backend: BackendMountpoint, Bucket: "b", Target: "/t", Extra: []string{"--allow-other"}}
 	_, argv, err := o.BackendArgv()
 	if err != nil {
@@ -123,7 +124,7 @@ func TestBackendArgvNoDuplicateAllowOther(t *testing.T) {
 		}
 	}
 	if count != 1 {
-		t.Errorf("--allow-other 出现 %d 次，want 1: %v", count, argv)
+		t.Errorf("--allow-other appears %d times, want 1: %v", count, argv)
 	}
 }
 
@@ -132,7 +133,7 @@ func TestBackendArgvGeesefs(t *testing.T) {
 		Backend: BackendGeesefs, Bucket: "b", Target: "/t",
 		Endpoint: "http://e", Region: "r", Prefix: "p",
 		UID: "1000", GID: "1001", FileMode: "0644", DirMode: "0755",
-		// force-path-style 与 allow-delete 被消费；--debug 透传。
+		// force-path-style and allow-delete are consumed; --debug is passed through.
 		Extra: []string{"--force-path-style", "--allow-delete", "--debug"},
 	}
 	binary, argv, err := o.BackendArgv()
@@ -207,7 +208,7 @@ func TestBackendArgvDefaultAllowOther(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("mountpoint 默认应注入 --allow-other（否则非 root 工作负载无法访问）: %v", argv)
+		t.Errorf("mountpoint should inject --allow-other by default (otherwise non-root workloads cannot access it): %v", argv)
 	}
 	gf := &Options{Backend: BackendGeesefs, Bucket: "b", Target: "/t"}
 	_, gargv, err := gf.BackendArgv()
@@ -221,7 +222,7 @@ func TestBackendArgvDefaultAllowOther(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("geesefs 默认应注入 -o allow_other: %v", gargv)
+		t.Errorf("geesefs should inject -o allow_other by default: %v", gargv)
 	}
 }
 
@@ -239,7 +240,7 @@ func TestBackendArgvNoDuplicateForeground(t *testing.T) {
 			}
 		}
 		if count != 1 {
-			t.Errorf("%s: foreground 出现 %d 次，want 1: %v", backend, count, argv)
+			t.Errorf("%s: foreground appears %d times, want 1: %v", backend, count, argv)
 		}
 	}
 }
@@ -253,7 +254,7 @@ func TestBackendArgvMountpointDefaults(t *testing.T) {
 	joined := strings.Join(argv, " ")
 	for _, want := range []string{"--allow-other", "--foreground", "--allow-overwrite"} {
 		if !strings.Contains(joined, want) {
-			t.Errorf("mountpoint 默认参数缺 %s: %v", want, argv)
+			t.Errorf("mountpoint default arguments missing %s: %v", want, argv)
 		}
 	}
 }

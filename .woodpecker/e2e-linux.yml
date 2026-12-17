@@ -1,5 +1,5 @@
-# CSI 全链路 E2E（kind）：发布镜像前必须通过。
-# 双后端矩阵：mountpoint + geesefs。
+# Full-chain CSI E2E (kind): must pass before publishing images.
+# Dual-backend matrix: mountpoint + geesefs.
 labels:
   type: e2e
 

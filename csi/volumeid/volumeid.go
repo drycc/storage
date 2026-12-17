@@ -1,25 +1,30 @@
-// Package volumeid 提供卷标识相关的命名与路径约定。
-// volumeID 即桶名（PV.spec.csi.volumeHandle），全局唯一。
+// Package volumeid provides the naming and path conventions for volume
+// identities.
+// The volumeID is the bucket name (PV.spec.csi.volumeHandle), globally unique.
 package volumeid
 
 import (
-	"crypto/sha1" //nolint:gosec // 仅用于生成稳定 pod 名，非安全用途
+	"crypto/sha1" //nolint:gosec // only used to generate a stable pod name, not for security
 	"encoding/hex"
 )
 
-// PodName 返回某卷在某节点上的 mount pod 名：稳定、合法、≤63 字符。
+// PodName returns the mount pod name for a volume on a node: stable, valid,
+// and ≤63 characters.
 func PodName(volumeID, nodeID string) string {
 	sum := sha1.Sum([]byte(volumeID + "/" + nodeID))
 	return "drycc-storage-csi-mount-" + hex.EncodeToString(sum[:])[:10]
 }
 
-// BucketFromVolumeID 返回卷对应的桶名。本 driver 的 volumeHandle 即桶名。
+// BucketFromVolumeID returns the bucket name for a volume. In this driver the
+// volumeHandle is the bucket name.
 func BucketFromVolumeID(volumeID string) string {
 	return volumeID
 }
 
-// NodeLabelValue 返回用于 pod 标签的节点标识：≤63 字符（标签值上限）。
-// 短名原样保留；超长名用稳定哈希。完整节点名始终在 pod spec.nodeName 中。
+// NodeLabelValue returns the node identity used for pod labels: ≤63
+// characters (the label value limit).
+// Short names are kept as-is; overly long names use a stable hash. The full
+// node name always lives in the pod's spec.nodeName.
 func NodeLabelValue(nodeID string) string {
 	if len(nodeID) <= 63 {
 		return nodeID

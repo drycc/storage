@@ -7,20 +7,23 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// IdentityServer 实现 CSI Identity service（GetPluginInfo / GetPluginCapabilities / Probe）。
-// 本 driver 只有 node 组件，因此 GetPluginCapabilities 返回空列表。
+// IdentityServer implements the CSI Identity service (GetPluginInfo /
+// GetPluginCapabilities / Probe).
+// This driver has only a node component, so GetPluginCapabilities returns an
+// empty list.
 type IdentityServer struct {
 	csi.UnimplementedIdentityServer
 	name    string
 	version string
 }
 
-// NewIdentityServer 创建 Identity service，name/version 来自 driver 配置与构建注入。
+// NewIdentityServer creates the Identity service; name/version come from the
+// driver configuration and build injection.
 func NewIdentityServer(name, version string) *IdentityServer {
 	return &IdentityServer{name: name, version: version}
 }
 
-// GetPluginInfo 返回 driver 名与版本。
+// GetPluginInfo returns the driver name and version.
 func (s *IdentityServer) GetPluginInfo(_ context.Context, _ *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
 	return &csi.GetPluginInfoResponse{
 		Name:          s.name,
@@ -28,13 +31,15 @@ func (s *IdentityServer) GetPluginInfo(_ context.Context, _ *csi.GetPluginInfoRe
 	}, nil
 }
 
-// GetPluginCapabilities 返回空列表：本 driver 无 controller service。
+// GetPluginCapabilities returns an empty list: this driver has no controller
+// service.
 func (s *IdentityServer) GetPluginCapabilities(_ context.Context, _ *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
-	// 无 controller service（静态 PV 场景），不声明任何插件能力。
+	// No controller service (static PV scenario); declare no plugin
+	// capabilities.
 	return &csi.GetPluginCapabilitiesResponse{}, nil
 }
 
-// Probe 报告 driver 就绪。
+// Probe reports that the driver is ready.
 func (s *IdentityServer) Probe(_ context.Context, _ *csi.ProbeRequest) (*csi.ProbeResponse, error) {
 	return &csi.ProbeResponse{Ready: wrapperspb.Bool(true)}, nil
 }

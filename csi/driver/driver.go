@@ -1,4 +1,5 @@
-// Package driver 实现 drycc storage S3 CSI driver 的 Identity/Node service 与装配。
+// Package driver implements the Identity/Node services and assembly of the
+// drycc storage S3 CSI driver.
 package driver
 
 import (
@@ -16,13 +17,15 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// DefaultDriverName 是默认的 CSI driver 名，与 chart 的 CSIDriver 对象名一致。
+// DefaultDriverName is the default CSI driver name, matching the chart's
+// CSIDriver object name.
 const DefaultDriverName = "s3.csi.drycc.cc"
 
-// Version 由构建时 -ldflags 注入（-X .../driver.Version=vX.Y.Z）。
+// Version is injected at build time via -ldflags
+// (-X .../driver.Version=vX.Y.Z).
 var Version = "dev"
 
-// Config 是 driver 的静态配置，全部由 chart/flags 注入。
+// Config is the driver's static configuration, all injected by chart/flags.
 type Config struct {
 	DriverName           string
 	Endpoint             string // unix:///csi/csi.sock
@@ -31,19 +34,20 @@ type Config struct {
 	KubeletPodsDir       string
 	MountPodImage        string
 	Namespace            string
-	ResourceRequirements corev1.ResourceRequirements // mount pod 的默认资源
-	// MountPods 是本节点的 mount pod 管理器，Node service 依赖（Task 5）。
+	ResourceRequirements corev1.ResourceRequirements // default resources for mount pods
+	// MountPods is the mount pod manager for this node; the Node service
+	// depends on it (Task 5).
 	MountPods *k8s.MountPodManager
 }
 
-// Driver 装配 CSI 各 service 并运行 gRPC server。
+// Driver assembles the CSI services and runs the gRPC server.
 type Driver struct {
 	cfg      Config
 	identity *IdentityServer
-	node     *NodeServer // nil 时只提供 Identity
+	node     *NodeServer // when nil, only Identity is served
 }
 
-// NewDriver 校验并回填 Config，装配 Identity service。
+// NewDriver validates and fills in Config, and assembles the Identity service.
 func NewDriver(cfg *Config) (*Driver, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("config is required")
@@ -67,12 +71,14 @@ func NewDriver(cfg *Config) (*Driver, error) {
 	return d, nil
 }
 
-// MountPodManager 返回本节点的 mount pod 管理器（未配置时为 nil）。
+// MountPodManager returns the mount pod manager for this node (nil when not
+// configured).
 func (d *Driver) MountPodManager() *k8s.MountPodManager {
 	return d.cfg.MountPods
 }
 
-// CleanupDeadMounts 清扫本节点所有卷的死 F 挂载（启动时调用，见 NodeServer.CleanupDeadMounts）。
+// CleanupDeadMounts sweeps dead FUSE mounts of all volumes on this node
+// (called at startup; see NodeServer.CleanupDeadMounts).
 func (d *Driver) CleanupDeadMounts(pluginRoot string) error {
 	if d.node == nil {
 		return nil
@@ -80,7 +86,7 @@ func (d *Driver) CleanupDeadMounts(pluginRoot string) error {
 	return d.node.CleanupDeadMounts(pluginRoot)
 }
 
-// Run 启动 gRPC server 并阻塞，直到 ctx 取消。
+// Run starts the gRPC server and blocks until ctx is cancelled.
 func (d *Driver) Run(ctx context.Context) error {
 	addr := strings.TrimPrefix(d.cfg.Endpoint, "unix://")
 	if addr == d.cfg.Endpoint {
@@ -89,7 +95,7 @@ func (d *Driver) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(addr), 0o750); err != nil {
 		return fmt.Errorf("create socket dir: %w", err)
 	}
-	// 清掉上次异常退出残留的 socket 文件。
+	// Remove any socket file left over from an abnormal previous exit.
 	if err := os.Remove(addr); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove stale socket: %w", err)
 	}
