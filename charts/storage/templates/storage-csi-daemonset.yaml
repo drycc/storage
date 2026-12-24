@@ -20,8 +20,7 @@ spec:
       labels:
         app: drycc-storage-csi
     spec:
-      # Reuse the storage ServiceAccount that already exists
-      serviceAccount: drycc-storage
+      serviceAccountName: drycc-storage-csi
       containers:
       - name: csi-driver
         image: {{ .Values.imageRegistry }}/{{ .Values.imageOrg }}/storage:{{ .Values.imageTag }}

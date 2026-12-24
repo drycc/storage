@@ -6,10 +6,6 @@ metadata:
   labels:
     heritage: drycc
 rules:
-# Mount pod lifecycle (the driver creates/deletes them directly on this node)
-- apiGroups: [""]
-  resources: ["pods"]
-  verbs: ["get", "list", "watch", "create", "delete"]
 # node-driver-registrar registers the driver on CSINode
 - apiGroups: ["storage.k8s.io"]
   resources: ["csinodes"]
@@ -17,7 +13,4 @@ rules:
 - apiGroups: [""]
   resources: ["nodes"]
   verbs: ["get"]
-- apiGroups: [""]
-  resources: ["events"]
-  verbs: ["create", "patch"]
 {{- end }}

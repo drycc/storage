@@ -126,8 +126,9 @@ func (m *MountPodManager) buildPod(name, volumeID string, command []string, env 
 			},
 		},
 		Spec: corev1.PodSpec{
-			NodeName:      m.nodeID,
-			RestartPolicy: corev1.RestartPolicyOnFailure,
+			NodeName:                     m.nodeID,
+			RestartPolicy:                corev1.RestartPolicyOnFailure,
+			AutomountServiceAccountToken: ptr(false),
 			Containers: []corev1.Container{{
 				Name:            "mounter",
 				Image:           m.image,

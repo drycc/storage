@@ -1,0 +1,16 @@
+{{- if .Values.csi.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: drycc-storage-csi
+  labels:
+    heritage: drycc
+rules:
+# Mount pod lifecycle (the driver creates/deletes them only in its own namespace)
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+{{- end }}

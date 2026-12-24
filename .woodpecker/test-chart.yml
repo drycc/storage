@@ -11,6 +11,7 @@ steps:
   - helm template drycc charts/storage --set accesskey=test-access --set secretkey=test-secret > /dev/null
   - helm template drycc charts/storage --set accesskey=test-access --set secretkey=test-secret --set nameOverride=custom > /dev/null
   - bash _tests/otelcol-memory.sh
+  - bash _tests/rbac.sh
   when:
     event:
     - push

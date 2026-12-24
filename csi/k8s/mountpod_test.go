@@ -77,6 +77,9 @@ func TestEnsureCreatesPod(t *testing.T) {
 	if pod.Spec.NodeName != "node-1" {
 		t.Errorf("nodeName = %q, want node-1 (the mount pod must land on this node)", pod.Spec.NodeName)
 	}
+	if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
+		t.Errorf("automountServiceAccountToken = %v, want false", pod.Spec.AutomountServiceAccountToken)
+	}
 	c := pod.Spec.Containers[0]
 	if c.Image != "registry.example/drycc/storage:test" {
 		t.Errorf("image = %q", c.Image)
