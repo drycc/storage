@@ -21,7 +21,7 @@ metadata:
   labels:
     heritage: drycc
   annotations:
-    component.drycc.cc/version: {{ .Values.imageTag }}
+    component.drycc.dev/version: {{ .Values.imageTag }}
 spec:
   serviceName: drycc-storage
   replicas: {{ mul $zoneCount $replicaCount }}

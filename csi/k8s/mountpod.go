@@ -20,8 +20,8 @@ import (
 
 const (
 	mountPodAppLabel = "drycc-storage-csi-mount"
-	volumeLabel      = "storage.drycc.cc/volume"
-	nodeLabel        = "storage.drycc.cc/node"
+	volumeLabel      = "storage.drycc.dev/volume"
+	nodeLabel        = "storage.drycc.dev/node"
 
 	// deleteTimeout is the upper bound for waiting on mount pod
 	// disappearance: once the pod is gone its mount namespace is destroyed,

@@ -8,13 +8,13 @@ import (
 )
 
 func TestGetPluginInfo(t *testing.T) {
-	s := NewIdentityServer("s3.csi.drycc.cc", "v4.1.0")
+	s := NewIdentityServer("s3.csi.drycc.dev", "v4.1.0")
 	resp, err := s.GetPluginInfo(context.Background(), &csi.GetPluginInfoRequest{})
 	if err != nil {
 		t.Fatalf("GetPluginInfo: %v", err)
 	}
-	if resp.Name != "s3.csi.drycc.cc" {
-		t.Errorf("name = %q, want s3.csi.drycc.cc", resp.Name)
+	if resp.Name != "s3.csi.drycc.dev" {
+		t.Errorf("name = %q, want s3.csi.drycc.dev", resp.Name)
 	}
 	if resp.VendorVersion != "v4.1.0" {
 		t.Errorf("vendorVersion = %q, want v4.1.0", resp.VendorVersion)
@@ -22,7 +22,7 @@ func TestGetPluginInfo(t *testing.T) {
 }
 
 func TestGetPluginCapabilities(t *testing.T) {
-	s := NewIdentityServer("s3.csi.drycc.cc", "v4.1.0")
+	s := NewIdentityServer("s3.csi.drycc.dev", "v4.1.0")
 	resp, err := s.GetPluginCapabilities(context.Background(), &csi.GetPluginCapabilitiesRequest{})
 	if err != nil {
 		t.Fatalf("GetPluginCapabilities: %v", err)
@@ -33,7 +33,7 @@ func TestGetPluginCapabilities(t *testing.T) {
 }
 
 func TestProbe(t *testing.T) {
-	s := NewIdentityServer("s3.csi.drycc.cc", "v4.1.0")
+	s := NewIdentityServer("s3.csi.drycc.dev", "v4.1.0")
 	resp, err := s.Probe(context.Background(), &csi.ProbeRequest{})
 	if err != nil {
 		t.Fatalf("Probe: %v", err)

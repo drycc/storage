@@ -10,7 +10,7 @@
 ## Project
 
 S3 API-compatible object storage server based on RUSTFS for use on
-Kubernetes. The same image also ships `s3.csi.drycc.cc`, a node-only CSI
+Kubernetes. The same image also ships `s3.csi.drycc.dev`, a node-only CSI
 driver that mounts S3-compatible buckets into workloads as POSIX
 filesystems via static PVs; driver source lives in `csi/`, chart in
 `charts/storage`.

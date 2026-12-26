@@ -226,7 +226,7 @@ spec:
   - force-path-style
   - allow-delete
   csi:
-    driver: s3.csi.drycc.cc
+    driver: s3.csi.drycc.dev
     volumeHandle: $BUCKET
     nodeStageSecretRef:
       name: $SECRET_NAME

@@ -19,7 +19,7 @@ import (
 
 // DefaultDriverName is the default CSI driver name, matching the chart's
 // CSIDriver object name.
-const DefaultDriverName = "s3.csi.drycc.cc"
+const DefaultDriverName = "s3.csi.drycc.dev"
 
 // Version is injected at build time via -ldflags
 // (-X .../driver.Version=vX.Y.Z).

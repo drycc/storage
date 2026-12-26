@@ -28,8 +28,8 @@ func mountPodFixture(volumeID, nodeID string, phase corev1.PodPhase) *corev1.Pod
 			Namespace: "kube-system",
 			Labels: map[string]string{
 				"app":                     mountPodAppLabel,
-				"storage.drycc.cc/volume": volumeID,
-				"storage.drycc.cc/node":   nodeID,
+				"storage.drycc.dev/volume": volumeID,
+				"storage.drycc.dev/node":   nodeID,
 			},
 		},
 		Spec: corev1.PodSpec{
@@ -67,8 +67,8 @@ func TestEnsureCreatesPod(t *testing.T) {
 		t.Fatalf("get pod: %v", err)
 	}
 	if pod.Labels["app"] != "drycc-storage-csi-mount" ||
-		pod.Labels["storage.drycc.cc/volume"] != "bucket-a" ||
-		pod.Labels["storage.drycc.cc/node"] != "node-1" {
+		pod.Labels["storage.drycc.dev/volume"] != "bucket-a" ||
+		pod.Labels["storage.drycc.dev/node"] != "node-1" {
 		t.Errorf("labels = %v", pod.Labels)
 	}
 	if pod.Spec.RestartPolicy != corev1.RestartPolicyOnFailure {
@@ -192,8 +192,8 @@ func TestEnsureLongNodeName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get pod: %v", err)
 	}
-	if len(pod.Labels["storage.drycc.cc/node"]) > 63 {
-		t.Errorf("node label value exceeds 63 characters: %q", pod.Labels["storage.drycc.cc/node"])
+	if len(pod.Labels["storage.drycc.dev/node"]) > 63 {
+		t.Errorf("node label value exceeds 63 characters: %q", pod.Labels["storage.drycc.dev/node"])
 	}
 	if pod.Spec.NodeName != m.nodeID {
 		t.Errorf("spec.nodeName must keep the full node name")

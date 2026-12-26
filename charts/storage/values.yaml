@@ -1,7 +1,7 @@
 imageOrg: "drycc"
 imagePullPolicy: "Always"
 imageTag: "canary"
-imageRegistry: "registry.drycc.cc"
+imageRegistry: "registry.drycc.dev"
 
 # Resources for the main rustfs container only.
 resources: {}
@@ -20,7 +20,7 @@ otelcolResources:
 
 # The following parameters are configured only when using an on-cluster object storage instance
 nodeAffinityPreset:
-  key: "drycc.cc/node"
+  key: "drycc.dev/node"
   type: "soft"
   values:
   - "true"
@@ -66,7 +66,7 @@ csi:
   # Whether to deploy the CSI components
   enabled: true
   # CSI driver name; must match PV.spec.csi.driver
-  driverName: s3.csi.drycc.cc
+  driverName: s3.csi.drycc.dev
   # node-driver-registrar / livenessprobe sidecar images
   registrarImage: "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.15.0"
   livenessprobeImage: "registry.k8s.io/sig-storage/livenessprobe:v2.16.0"

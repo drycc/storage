@@ -1,6 +1,6 @@
 # Drycc Storage v4
 
-[![Build Status](https://woodpecker.drycc.cc/api/badges/drycc/storage/status.svg)](https://woodpecker.drycc.cc/drycc/storage)
+[![Build Status](https://woodpecker.drycc.dev/api/badges/drycc/storage/status.svg)](https://woodpecker.drycc.dev/drycc/storage)
 
 Drycc (pronounced DAY-iss) Workflow is an open source Platform as a Service (PaaS) that adds a developer-friendly layer to any [Kubernetes](http://kubernetes.io) cluster, making it easy to deploy and manage applications on your own servers.
 
@@ -22,7 +22,7 @@ At least three physical nodes are required in production mode, otherwise data ma
 
 # S3 CSI Driver
 
-The same image also ships `s3.csi.drycc.cc`, a node-only CSI driver that mounts any S3-compatible bucket (RUSTFS included) into workloads as a POSIX filesystem via static PVs.
+The same image also ships `s3.csi.drycc.dev`, a node-only CSI driver that mounts any S3-compatible bucket (RUSTFS included) into workloads as a POSIX filesystem via static PVs.
 
 ## Architecture
 
@@ -57,7 +57,7 @@ spec:
   - force-path-style
   - allow-delete
   csi:
-    driver: s3.csi.drycc.cc
+    driver: s3.csi.drycc.dev
     volumeHandle: my-bucket      # the bucket name
     nodeStageSecretRef:
       name: my-bucket-creds
@@ -110,7 +110,7 @@ The mount pod receives credentials as environment values resolved by kubelet fro
 
 ## Platform integration (`oss` volumes)
 
-To use this driver from the Drycc controller, create a Secret with `accessKeyID`/`secretAccessKey` (the chart's `accesskey`/`secretkey` spellings are also accepted) and a static PV with `csi.driver: s3.csi.drycc.cc`, `volumeHandle: <bucket>`, **both `nodeStageSecretRef` and `nodePublishSecretRef`** pointing at that Secret, and endpoint/backend in `mountOptions`.
+To use this driver from the Drycc controller, create a Secret with `accessKeyID`/`secretAccessKey` (the chart's `accesskey`/`secretkey` spellings are also accepted) and a static PV with `csi.driver: s3.csi.drycc.dev`, `volumeHandle: <bucket>`, **both `nodeStageSecretRef` and `nodePublishSecretRef`** pointing at that Secret, and endpoint/backend in `mountOptions`.
 
 # Development
 
