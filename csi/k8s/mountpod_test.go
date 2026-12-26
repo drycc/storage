@@ -27,7 +27,7 @@ func mountPodFixture(volumeID, nodeID string, phase corev1.PodPhase) *corev1.Pod
 			Name:      volumeid.PodName(volumeID, nodeID),
 			Namespace: "kube-system",
 			Labels: map[string]string{
-				"app":                     mountPodAppLabel,
+				"app":                      mountPodAppLabel,
 				"storage.drycc.dev/volume": volumeID,
 				"storage.drycc.dev/node":   nodeID,
 			},
